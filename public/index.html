@@ -79,26 +79,58 @@
               </div>
               <div class="composer-tools">
                 <div class="composer-options">
-                  <label class="select-wrap"><span class="tool-glyph">◈</span><select id="mode" aria-label="Assistant mode or media creation">
-                    <optgroup label="Chat modes">
-                      <option value="general">General</option>
-                      <option value="coding">Coding</option>
-                      <option value="research">Research</option>
-                      <option value="business">Business</option>
-                      <option value="personal">Personal</option>
-                    </optgroup>
-                    <optgroup label="Create with Gemini">
-                      <option value="image">Image</option>
-                      <option value="video">Video</option>
-                    </optgroup>
-                    <optgroup label="Analyze with Gemini">
-                      <option value="analyze-video">Analyze a video</option>
-                    </optgroup>
-                    <optgroup label="Build a project">
-                      <option value="build-website">Build website</option>
-                      <option value="build-app">Build web app (PWA)</option>
-                    </optgroup>
-                  </select><span class="chevron">⌄</span></label>
+                  <div class="mode-picker" id="mode-picker">
+                    <select id="mode" class="hidden" aria-hidden="true" tabindex="-1">
+                      <optgroup label="Chat modes">
+                        <option value="general">General</option>
+                        <option value="coding">Coding</option>
+                        <option value="research">Research</option>
+                        <option value="business">Business</option>
+                        <option value="personal">Personal</option>
+                      </optgroup>
+                      <optgroup label="Create with Gemini">
+                        <option value="image">Image</option>
+                        <option value="video">Video</option>
+                      </optgroup>
+                      <optgroup label="Analyze with Gemini">
+                        <option value="analyze-video">Analyze a video</option>
+                      </optgroup>
+                      <optgroup label="Build a project">
+                        <option value="build-website">Build website</option>
+                        <option value="build-app">Build web app (PWA)</option>
+                      </optgroup>
+                    </select>
+                    <button class="mode-trigger" id="mode-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="mode-menu">
+                      <span class="mode-trigger-icon" id="mode-trigger-icon" aria-hidden="true">✳</span>
+                      <span class="mode-trigger-label" id="mode-trigger-label">General</span>
+                      <span class="chevron" aria-hidden="true">⌄</span>
+                    </button>
+                    <div class="mode-menu hidden" id="mode-menu" role="dialog" aria-label="Choose a mode">
+                      <div class="mode-menu-heading"><span>Choose a mode</span><kbd>ESC</kbd></div>
+                      <section class="mode-group" aria-labelledby="mode-group-chat">
+                        <h2 class="mode-group-label" id="mode-group-chat">Chat</h2>
+                        <button class="mode-option" type="button" data-mode="general" aria-pressed="true"><span class="mode-option-icon" aria-hidden="true">✳</span><span class="mode-option-label">General</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                        <button class="mode-option" type="button" data-mode="coding" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">&lt;/&gt;</span><span class="mode-option-label">Coding</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                        <button class="mode-option" type="button" data-mode="research" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">⌕</span><span class="mode-option-label">Research</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                        <button class="mode-option" type="button" data-mode="business" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">▦</span><span class="mode-option-label">Business</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                        <button class="mode-option" type="button" data-mode="personal" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">◎</span><span class="mode-option-label">Personal</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                      </section>
+                      <section class="mode-group" aria-labelledby="mode-group-create">
+                        <h2 class="mode-group-label" id="mode-group-create">Create with Gemini</h2>
+                        <button class="mode-option" type="button" data-mode="image" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">▧</span><span class="mode-option-label">Image</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                        <button class="mode-option" type="button" data-mode="video" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">▶</span><span class="mode-option-label">Video</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                      </section>
+                      <section class="mode-group" aria-labelledby="mode-group-analyze">
+                        <h2 class="mode-group-label" id="mode-group-analyze">Analyze with Gemini</h2>
+                        <button class="mode-option" type="button" data-mode="analyze-video" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">◉</span><span class="mode-option-label">Analyze a video</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                      </section>
+                      <section class="mode-group" aria-labelledby="mode-group-build">
+                        <h2 class="mode-group-label" id="mode-group-build">Build a project</h2>
+                        <button class="mode-option" type="button" data-mode="build-website" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">▤</span><span class="mode-option-label">Build website</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                        <button class="mode-option" type="button" data-mode="build-app" aria-pressed="false"><span class="mode-option-icon" aria-hidden="true">⊞</span><span class="mode-option-label">Build web app (PWA)</span><span class="mode-check" aria-hidden="true">✓</span></button>
+                      </section>
+                    </div>
+                  </div>
                   <label class="select-wrap hidden" id="aspect-ratio-wrap"><select id="aspect-ratio" aria-label="Video aspect ratio">
                     <option value="16:9">16:9</option>
                     <option value="9:16">9:16</option>

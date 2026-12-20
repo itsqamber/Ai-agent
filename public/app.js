@@ -3,6 +3,11 @@ const promptInput = $("#prompt");
 const messagesEl = $("#messages");
 const welcomeEl = $("#welcome");
 const providerSelect = $("#provider");
+const modeSelect = $("#mode");
+const modePicker = $("#mode-picker");
+const modePickerTrigger = $("#mode-trigger");
+const modeMenu = $("#mode-menu");
+const modeOptions = Array.from(document.querySelectorAll(".mode-option"));
 const settingsProvider = $("#settings-provider");
 const settingsDialog = $("#settings-dialog");
 const projectDialog = $("#project-dialog");
@@ -178,8 +183,9 @@ async function openConversation(id) {
       : null;
     renderProjects();
     if (["general", "coding", "research", "business", "personal"].includes(chat.mode)) {
-      $("#mode").value = chat.mode;
+      modeSelect.value = chat.mode;
     }
+    syncModePicker();
     updateModeControls();
     welcomeEl.classList.add("hidden");
     messagesEl.classList.remove("hidden");
@@ -607,7 +613,7 @@ function appendSources(message, sources) {
 }
 
 function updateModeControls() {
-  const mode = $("#mode").value;
+  const mode = modeSelect.value;
   const mediaMode = mode === "image" || mode === "video";
   const videoAnalysisMode = mode === "analyze-video";
   const buildMode = mode === "build-website" || mode === "build-app";
@@ -654,6 +660,31 @@ function updateModeControls() {
   }
   if (selectedProjectId) {
     $("#disclaimer").textContent += " Selected project context is sent to the provider.";
+  }
+}
+
+function syncModePicker() {
+  const selected = modeOptions.find((option) => option.dataset.mode === modeSelect.value);
+  if (!selected) return;
+  $("#mode-trigger-label").textContent =
+    selected.querySelector(".mode-option-label").textContent;
+  $("#mode-trigger-icon").textContent =
+    selected.querySelector(".mode-option-icon").textContent;
+  for (const option of modeOptions) {
+    const active = option === selected;
+    option.classList.toggle("active", active);
+    option.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function setModeMenuOpen(open, restoreFocus = false) {
+  modeMenu.classList.toggle("hidden", !open);
+  modePickerTrigger.setAttribute("aria-expanded", String(open));
+  if (open) {
+    (modeOptions.find((option) => option.dataset.mode === modeSelect.value) ||
+      modeOptions[0]).focus();
+  } else if (restoreFocus) {
+    modePickerTrigger.focus();
   }
 }
 
@@ -870,7 +901,57 @@ function renderSettingsFields() {
 }
 
 $("#send").addEventListener("click", () => sendMessage());
-$("#mode").addEventListener("change", updateModeControls);
+modeSelect.addEventListener("change", () => {
+  syncModePicker();
+  updateModeControls();
+});
+modePickerTrigger.addEventListener("click", () => {
+  setModeMenuOpen(modePickerTrigger.getAttribute("aria-expanded") !== "true");
+});
+for (const option of modeOptions) {
+  option.addEventListener("click", () => {
+    modeSelect.value = option.dataset.mode;
+    modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    setModeMenuOpen(false, true);
+  });
+}
+modePicker.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && modePickerTrigger.getAttribute("aria-expanded") === "true") {
+    event.preventDefault();
+    setModeMenuOpen(false, true);
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const currentIndex = modeOptions.indexOf(document.activeElement);
+  if (currentIndex < 0) return;
+  event.preventDefault();
+  const nextIndex =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? modeOptions.length - 1
+        : (currentIndex + (event.key === "ArrowDown" ? 1 : -1) + modeOptions.length) %
+          modeOptions.length;
+  modeOptions[nextIndex].focus();
+});
+modePicker.addEventListener("focusout", () => {
+  requestAnimationFrame(() => {
+    if (
+      modePickerTrigger.getAttribute("aria-expanded") === "true" &&
+      !modePicker.contains(document.activeElement)
+    ) {
+      setModeMenuOpen(false);
+    }
+  });
+});
+document.addEventListener("pointerdown", (event) => {
+  if (
+    modePickerTrigger.getAttribute("aria-expanded") === "true" &&
+    !modePicker.contains(event.target)
+  ) {
+    setModeMenuOpen(false);
+  }
+});
 $("#open-profile").addEventListener("click", editProfile);
 $("#video-file").addEventListener("change", (event) => {
   const file = event.target.files?.[0];
@@ -1030,4 +1111,5 @@ $("#clear-key").addEventListener("click", async () => {
 Promise.all([loadConfig(), loadState(), loadProjects()]).catch((error) => {
   appendMessage("assistant", `Local server se data load nahi ho saka: ${error.message}`);
 });
+syncModePicker();
 updateModeControls();
