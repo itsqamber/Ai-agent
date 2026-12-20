@@ -50,6 +50,37 @@ function geminiApiUrl(path) {
   return new URL(path, geminiApiBaseUrl).toString();
 }
 
+const openaiApiBaseUrl = (() => {
+  const configured = process.env.ZEHN_OPENAI_API_BASE_URL;
+  if (!configured) return "https://api.openai.com";
+  let url;
+  try {
+    url = new URL(configured);
+  } catch {
+    throw new Error("ZEHN_OPENAI_API_BASE_URL must be a valid HTTPS URL.");
+  }
+  const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
+  const isLoopbackHttp =
+    url.protocol === "http:" && loopbackHosts.has(url.hostname.toLowerCase());
+  if (
+    (url.protocol !== "https:" && !isLoopbackHttp) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error(
+      "ZEHN_OPENAI_API_BASE_URL must use HTTPS, except for a local loopback test server.",
+    );
+  }
+  return url.origin;
+})();
+
+function openaiApiUrl(path) {
+  return new URL(path, openaiApiBaseUrl).toString();
+}
+
 const providers = {
   openai: {
     name: "ChatGPT / OpenAI",
@@ -769,15 +800,12 @@ async function callProvider(
       options: { num_predict: maxOutputTokens },
     };
   } else if (providerId === "openai") {
-    url = "https://api.openai.com/v1/responses";
+    url = openaiApiUrl("/v1/chat/completions");
     headers.Authorization = `Bearer ${config.key}`;
     body = {
       model: config.model,
-      input: [
-        { role: "developer", content: system },
-        ...messages,
-      ],
-      max_output_tokens: maxOutputTokens,
+      messages: [{ role: "system", content: system }, ...messages],
+      max_completion_tokens: maxOutputTokens,
     };
   } else {
     url = "https://api.x.ai/v1/chat/completions";
@@ -833,14 +861,7 @@ async function callProvider(
           .join("\n")
       : providerId === "ollama"
         ? result.message?.content
-        : providerId === "openai"
-          ? result.output
-              ?.filter((item) => item.type === "message")
-              .flatMap((item) => item.content || [])
-              .filter((part) => part.type === "output_text")
-              .map((part) => part.text)
-              .join("\n")
-          : result.choices?.[0]?.message?.content;
+        : result.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) {
     throw Object.assign(
       new Error(`${provider.name} did not return a text answer.`),

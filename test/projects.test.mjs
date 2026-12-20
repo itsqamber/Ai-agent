@@ -43,10 +43,34 @@ test("projects validate and persist context, conversation links, and key-free ex
   const port = await availablePort();
   let capturedOllamaRequest;
   let capturedGeminiRequest;
+  let capturedOpenAIRequest;
+  let capturedOpenAIAuthorization;
 
   const mockOllama = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    if (request.url === "/v1/chat/completions") {
+      capturedOpenAIRequest = JSON.parse(body);
+      capturedOpenAIAuthorization = request.headers.authorization;
+      const system = capturedOpenAIRequest.messages?.[0]?.content || "";
+      const answer = system.includes("builder. Create")
+        ? JSON.stringify({
+            files: [
+              { path: "index.html", content: "<!doctype html><title>Generated</title>" },
+              { path: "styles.css", content: "body { color: #222; }" },
+              { path: "app.js", content: "console.log('ready');" },
+              { path: "README.md", content: "Open index.html to get started." },
+            ],
+          })
+        : "Mock OpenAI response";
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(
+        JSON.stringify({
+          choices: [{ message: { content: answer } }],
+        }),
+      );
+      return;
+    }
     if (request.url === "/v1beta/interactions") {
       capturedGeminiRequest = JSON.parse(body);
       response.writeHead(200, { "Content-Type": "application/json" });
@@ -102,7 +126,9 @@ test("projects validate and persist context, conversation links, and key-free ex
       ZEHN_SETTINGS_PATH: settingsPath,
       ZEHN_GENERATED_PATH: join(dataDirectory, "generated"),
       ZEHN_GEMINI_API_BASE_URL: `http://127.0.0.1:${mockPort}`,
+      ZEHN_OPENAI_API_BASE_URL: `http://127.0.0.1:${mockPort}`,
       GEMINI_API_KEY: "",
+      OPENAI_API_KEY: "",
     },
     stdio: "ignore",
   });
@@ -125,6 +151,61 @@ test("projects validate and persist context, conversation links, and key-free ex
   assert.match(homepage.headers.get("content-security-policy"), /default-src 'self'/);
   assert.equal(homepage.headers.get("x-frame-options"), "DENY");
   assert.equal(homepage.headers.get("x-content-type-options"), "nosniff");
+
+  const missingOpenAIKeyResponse = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "openai",
+      messages: [{ role: "user", content: "Build a restaurant website." }],
+    }),
+  });
+  assert.equal(missingOpenAIKeyResponse.status, 400);
+  assert.match(
+    (await missingOpenAIKeyResponse.json()).error,
+    /Add an API key for ChatGPT \/ OpenAI/,
+  );
+
+  const openAISettingsResponse = await fetch(`${baseUrl}/api/settings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "openai",
+      key: "test-only-openai-key",
+    }),
+  });
+  assert.equal(openAISettingsResponse.status, 200);
+  const openAIChatResponse = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "openai",
+      messages: [{ role: "user", content: "Build a restaurant website." }],
+    }),
+  });
+  assert.equal(openAIChatResponse.status, 200);
+  assert.equal((await openAIChatResponse.json()).answer, "Mock OpenAI response");
+  assert.equal(capturedOpenAIAuthorization, "Bearer test-only-openai-key");
+  assert.equal(capturedOpenAIRequest.model, "gpt-6.1-terra");
+  assert.equal(capturedOpenAIRequest.max_completion_tokens, 1600);
+  assert.equal("max_output_tokens" in capturedOpenAIRequest, false);
+  assert.match(capturedOpenAIRequest.messages[0].content, /general-purpose assistant/);
+  assert.deepEqual(capturedOpenAIRequest.messages.slice(1), [
+    { role: "user", content: "Build a restaurant website." },
+  ]);
+  const openAIBuildResponse = await fetch(`${baseUrl}/api/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "openai",
+      type: "website",
+      prompt: "Build a restaurant website.",
+    }),
+  });
+  assert.equal(openAIBuildResponse.status, 200, await openAIBuildResponse.clone().text());
+  const openAIBuild = await openAIBuildResponse.json();
+  assert.ok(openAIBuild.files.includes("index.html"));
+  assert.equal(capturedOpenAIRequest.max_completion_tokens, 6000);
 
   const create = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
