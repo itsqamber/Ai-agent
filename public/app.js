@@ -5,10 +5,15 @@ const welcomeEl = $("#welcome");
 const providerSelect = $("#provider");
 const settingsProvider = $("#settings-provider");
 const settingsDialog = $("#settings-dialog");
+const projectDialog = $("#project-dialog");
 let providerConfigs = [];
 let conversation = [];
 let currentConversationId = null;
 let savedConversations = [];
+let projects = [];
+let selectedProjectId = null;
+let editingProjectId = null;
+let projectFiles = [];
 let profile = { name: "", memories: [] };
 let busy = false;
 
@@ -61,6 +66,35 @@ async function loadState() {
   renderHistory();
 }
 
+async function loadProjects() {
+  const result = await api("/api/projects");
+  projects = result.projects;
+  if (!projects.some((project) => project.id === selectedProjectId)) {
+    selectedProjectId = null;
+  }
+  renderProjects();
+}
+
+function renderProjects() {
+  for (const select of [$("#project-select"), $("#mobile-project-select")]) {
+    const selected = selectedProjectId || "";
+    select.replaceChildren(new Option("No project", ""));
+    projects.forEach((project) => {
+      select.add(new Option(project.name, project.id));
+    });
+    select.value = selected;
+  }
+  const editorSelect = $("#project-editor-select");
+  const editing = editorSelect.value;
+  editorSelect.replaceChildren(new Option("Create a new project", ""));
+  projects.forEach((project) => {
+    editorSelect.add(new Option(project.name, project.id));
+  });
+  if (projects.some((project) => project.id === editing)) {
+    editorSelect.value = editing;
+  }
+}
+
 function renderProfile() {
   $("#profile-name").textContent = profile.name || "Your profile";
 }
@@ -100,7 +134,11 @@ async function saveConversation() {
   if (!currentConversationId) {
     const created = await api("/api/conversations", {
       method: "POST",
-      body: JSON.stringify({ provider: providerSelect.value, mode: $("#mode").value }),
+      body: JSON.stringify({
+        provider: providerSelect.value,
+        mode: $("#mode").value,
+        projectId: selectedProjectId,
+      }),
     });
     currentConversationId = created.conversation.id;
   }
@@ -114,6 +152,7 @@ async function saveConversation() {
         : "general",
       title: firstUserMessage?.content || "New conversation",
       messages: conversation,
+      projectId: selectedProjectId,
     }),
   });
   const updated = result.conversation;
@@ -133,6 +172,10 @@ async function openConversation(id) {
     if (providerConfigs.some((provider) => provider.id === chat.provider)) {
       providerSelect.value = chat.provider;
     }
+    selectedProjectId = projects.some((project) => project.id === chat.projectId)
+      ? chat.projectId
+      : null;
+    renderProjects();
     if (["general", "coding", "research", "business", "personal"].includes(chat.mode)) {
       $("#mode").value = chat.mode;
     }
@@ -162,6 +205,158 @@ async function deleteConversation(id) {
   } catch (error) {
     appendMessage("assistant", `Chat delete nahi ho saki: ${error.message}`);
   }
+}
+
+function renderProjectFiles() {
+  const list = $("#project-file-list");
+  list.replaceChildren();
+  for (const [index, file] of projectFiles.entries()) {
+    const row = document.createElement("li");
+    row.className = "project-file-row";
+    const name = document.createElement("span");
+    name.textContent = `${file.name} · ${file.content.length.toLocaleString()} chars`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "project-file-remove";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => {
+      projectFiles.splice(index, 1);
+      renderProjectFiles();
+    });
+    row.append(name, remove);
+    list.append(row);
+  }
+}
+
+async function loadProjectEditor(id = "") {
+  editingProjectId = id || null;
+  $("#project-status").textContent = "";
+  $("#project-status").classList.remove("error");
+  $("#delete-project").classList.toggle("hidden", !id);
+  if (!id) {
+    $("#project-name").value = "";
+    $("#project-instructions").value = "";
+    projectFiles = [];
+    renderProjectFiles();
+    return;
+  }
+  try {
+    const result = await api(`/api/projects/${id}`);
+    $("#project-name").value = result.project.name;
+    $("#project-instructions").value = result.project.instructions;
+    projectFiles = result.project.files;
+    renderProjectFiles();
+  } catch (error) {
+    $("#project-status").textContent = error.message;
+    $("#project-status").classList.add("error");
+  }
+}
+
+function openProjectDialog() {
+  renderProjects();
+  $("#project-editor-select").value = "";
+  loadProjectEditor("");
+  projectDialog.showModal();
+}
+
+async function saveProject() {
+  const button = $("#save-project");
+  const status = $("#project-status");
+  const payload = {
+    name: $("#project-name").value,
+    instructions: $("#project-instructions").value,
+    files: projectFiles,
+  };
+  const creatingProject = !editingProjectId;
+  status.textContent = "";
+  status.classList.remove("error");
+  button.disabled = true;
+  try {
+    const result = await api(
+      editingProjectId ? `/api/projects/${editingProjectId}` : "/api/projects",
+      {
+        method: editingProjectId ? "PUT" : "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+    const project = result.project;
+    if (creatingProject || editingProjectId === selectedProjectId) {
+      selectedProjectId = project.id;
+    }
+    await loadProjects();
+    if (currentConversationId) await saveConversation();
+    projectDialog.close();
+  } catch (error) {
+    status.textContent = error.message;
+    status.classList.add("error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteProject() {
+  if (!editingProjectId) return;
+  const project = projects.find((item) => item.id === editingProjectId);
+  if (!window.confirm(`Delete "${project?.name || "this project"}"?`)) return;
+  const deletingSelectedProject = selectedProjectId === editingProjectId;
+  const button = $("#delete-project");
+  button.disabled = true;
+  try {
+    await api(`/api/projects/${editingProjectId}`, { method: "DELETE" });
+    if (deletingSelectedProject) selectedProjectId = null;
+    if (currentConversationId && deletingSelectedProject) {
+      await saveConversation();
+    }
+    await loadProjects();
+    projectDialog.close();
+  } catch (error) {
+    const status = $("#project-status");
+    status.textContent = error.message;
+    status.classList.add("error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function addProjectFiles(fileList) {
+  const allowed = new Set([
+    ".txt", ".md", ".markdown", ".csv", ".json", ".html", ".css", ".js",
+    ".mjs", ".ts", ".tsx", ".py", ".go", ".rs", ".java", ".sql", ".yaml",
+    ".yml", ".toml", ".xml", ".sh", ".ps1", ".log",
+  ]);
+  const additions = [];
+  for (const file of fileList) {
+    const name = file.name.split(/[\\/]/).pop();
+    const lowerName = name.toLowerCase();
+    const extension = lowerName.includes(".")
+      ? `.${lowerName.split(".").pop()}`
+      : "";
+    if (
+      !allowed.has(extension) ||
+      /(?:^\.env(?:\.|$)|(?:^|[._-])(?:secrets?|credentials?|passwords?|tokens?)(?:[._-]|$)|(?:^|[._-])private[._-]?key(?:[._-]|$)|^id_(?:rsa|ed25519)(?:[._-]|$))/i.test(lowerName)
+    ) {
+      throw new Error(`${name} is not an allowed project text file.`);
+    }
+    if (file.size > 80000) {
+      throw new Error(`${name} exceeds the 20,000-character text-file limit.`);
+    }
+    const content = await file.text();
+    if (content.length > 20000 || content.includes("\0")) {
+      throw new Error(`${name} exceeds the 20,000-character text-file limit.`);
+    }
+    additions.push({ name, content });
+  }
+  const combined = [...projectFiles, ...additions];
+  if (combined.length > 20) throw new Error("A project can include up to 20 files.");
+  if (combined.reduce((total, file) => total + file.content.length, 0) > 100000) {
+    throw new Error("Project reference files are limited to 100,000 characters in total.");
+  }
+  const names = combined.map((file) => file.name.toLowerCase());
+  if (new Set(names).size !== names.length) {
+    throw new Error("Project file names must be unique.");
+  }
+  projectFiles = combined;
+  renderProjectFiles();
 }
 
 function resetConversation() {
@@ -322,6 +517,9 @@ function updateModeControls() {
     promptInput.placeholder = "Ask anything, or describe what you want to make...";
     $("#disclaimer").textContent = "AI can make mistakes. Check important information. Your provider's usage and privacy terms apply.";
   }
+  if (selectedProjectId) {
+    $("#disclaimer").textContent += " Selected project context is sent to the provider.";
+  }
 }
 
 function setBusy(value) {
@@ -359,6 +557,7 @@ async function sendMessage(text = promptInput.value.trim()) {
               provider: providerSelect.value,
               mode,
               multiAgent: $("#multi-agent").checked,
+              projectId: selectedProjectId,
               messages: conversation.slice(-20),
             },
       ),
@@ -443,6 +642,43 @@ function renderSettingsFields() {
 $("#send").addEventListener("click", () => sendMessage());
 $("#mode").addEventListener("change", updateModeControls);
 $("#open-profile").addEventListener("click", editProfile);
+$("#create-project").addEventListener("click", openProjectDialog);
+$("#mobile-create-project").addEventListener("click", openProjectDialog);
+$("#manage-projects").addEventListener("click", openProjectDialog);
+$("#project-editor-select").addEventListener("change", (event) => {
+  loadProjectEditor(event.target.value);
+});
+$("#project-select").addEventListener("change", async (event) => {
+  selectedProjectId = event.target.value || null;
+  $("#mobile-project-select").value = event.target.value;
+  updateModeControls();
+  if (currentConversationId) {
+    try {
+      await saveConversation();
+    } catch (error) {
+      appendMessage("assistant", `Project selection save nahi ho saki: ${error.message}`);
+    }
+  }
+});
+$("#mobile-project-select").addEventListener("change", () => {
+  $("#project-select").value = $("#mobile-project-select").value;
+  $("#project-select").dispatchEvent(new Event("change"));
+});
+$("#project-files").addEventListener("change", async (event) => {
+  const status = $("#project-status");
+  status.textContent = "";
+  status.classList.remove("error");
+  try {
+    await addProjectFiles(event.target.files);
+  } catch (error) {
+    status.textContent = error.message;
+    status.classList.add("error");
+  } finally {
+    event.target.value = "";
+  }
+});
+$("#save-project").addEventListener("click", saveProject);
+$("#delete-project").addEventListener("click", deleteProject);
 promptInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
@@ -522,7 +758,7 @@ $("#clear-key").addEventListener("click", async () => {
   }
 });
 
-Promise.all([loadConfig(), loadState()]).catch((error) => {
+Promise.all([loadConfig(), loadState(), loadProjects()]).catch((error) => {
   appendMessage("assistant", `Local server se data load nahi ho saka: ${error.message}`);
 });
 updateModeControls();

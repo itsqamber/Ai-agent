@@ -146,9 +146,13 @@ h1 span { color: #a790e7; }
 
 @media (max-width: 720px) {
   .sidebar { display: none; }
-  .topbar { height: 58px; justify-content: space-between; padding: 0 16px; }
+  .topbar { height: 58px; justify-content: space-between; padding: 0 12px; }
   .mobile-brand { display: flex; align-items: center; gap: 7px; font: 800 14px Manrope, sans-serif; letter-spacing: -.5px; }
   .mobile-brand .brand-mark { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+  .topbar-right { gap: 9px; }
+  .online-label { display: none; }
+  .mobile-project-wrap { display: block; }
+  #mobile-project-select { display: block; max-width: 124px; height: 31px; padding: 0 7px; color: #c4c2d0; background: #191a21; border: 1px solid #30313b; border-radius: 7px; font-size: 10px; }
   .workspace { width: calc(100% - 28px); min-height: calc(100vh - 58px); }
   .welcome { padding: 35px 0 155px; }
   h1 { font-size: clamp(36px, 9vw, 49px); letter-spacing: -2px; }
@@ -168,4 +172,30 @@ h1 span { color: #a790e7; }
   .composer-options { gap: 5px; }
   .team-label { display: none; }
   .select-wrap select { max-width: 78px; }
+}
+
+.project-section { margin-top: 21px; }
+.history-actions { display: flex; align-items: center; gap: 7px; margin-top: -9px; }
+.history-heading .history-actions > span { color: #6e707c; font-size: 9px; }
+.small-action { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; color: #b7a0ff; background: #24212e; border: 1px solid #393344; border-radius: 6px; cursor: pointer; font-size: 14px; text-decoration: none; }
+.small-action:hover { color: white; background: #302a3d; }
+.project-select { width: calc(100% - 12px); height: 34px; margin: 0 6px; padding: 0 8px; color: #c4c2d0; background: #191a21; border: 1px solid #30313b; border-radius: 7px; font-size: 11px; }
+.project-select option, .field option { color: #eee; background: #1b1c23; }
+.manage-projects { margin: 7px 6px 0; padding: 4px 0; color: #9992aa; background: transparent; border: 0; cursor: pointer; font-size: 10px; }
+.manage-projects:hover { color: #d1bfff; }
+.mobile-project-wrap, #mobile-project-select, .mobile-create-project { display: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.project-instructions { height: 88px; padding: 10px 11px; resize: vertical; }
+.project-file-input { height: auto; padding: 9px; }
+.project-file-input::file-selector-button { margin-right: 10px; padding: 6px 9px; color: #ded5f2; background: #292632; border: 1px solid #454050; border-radius: 5px; cursor: pointer; font-size: 10px; }
+.project-file-hint { margin: 6px 0; color: #777985; font-size: 9px; }
+.project-file-list { display: grid; gap: 4px; max-height: 115px; overflow: auto; margin: 5px 0; padding: 0; list-style: none; }
+.project-file-list:empty { display: none; }
+.project-file-row { display: flex; justify-content: space-between; gap: 10px; padding: 5px 8px; color: #aaaab6; background: #111218; border-radius: 5px; font-size: 10px; }
+.project-file-remove { color: #cc9b9b; background: transparent; border: 0; cursor: pointer; }
+
+@media (max-width: 720px) {
+  .mobile-project-wrap { display: block; }
+  #mobile-project-select { display: block; }
+  .mobile-create-project { display: grid; width: 31px; height: 31px; }
 }

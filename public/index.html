@@ -21,13 +21,19 @@
           <button class="nav-item active"><span class="nav-icon">◈</span> AI Chat</button>
           <button class="nav-item" id="open-settings"><span class="nav-icon">⚙</span> Models &amp; keys <span class="nav-arrow">↗</span></button>
         </div>
+        <div class="project-section">
+          <div class="history-heading"><p class="side-label">PROJECTS</p><button class="small-action" id="create-project" aria-label="Create project">＋</button></div>
+          <label class="sr-only" for="project-select">Active project</label>
+          <select class="project-select" id="project-select"><option value="">No project</option></select>
+          <button class="manage-projects" id="manage-projects">Manage projects</button>
+        </div>
         <div class="history-section">
-          <div class="history-heading"><p class="side-label">RECENT CHATS</p><span id="chat-count">0</span></div>
+          <div class="history-heading"><p class="side-label">RECENT CHATS</p><div class="history-actions"><span id="chat-count">0</span><a class="small-action backup-action" href="/api/export" title="Download chats, projects, and memory backup">↓</a></div></div>
           <div class="history-list" id="history-list" aria-label="Saved conversations"></div>
         </div>
         <div class="sidebar-bottom">
           <button class="local-note profile-button" id="open-profile"><span class="status-dot"></span><span><b id="profile-name">Your profile</b><small>Local memory &amp; preferences</small></span><span class="profile-edit">Edit</span></button>
-          <p class="local-data-note">Chats and memories stay on this computer. Back up <code>.local-data.json</code> if you want to keep them.</p>
+          <p class="local-data-note">Chats, memory, projects, and reference files stay on this computer. Provider requests include selected project context.</p>
           <p class="version">ZEHN AI <span>·</span> LOCAL</p>
         </div>
       </aside>
@@ -36,6 +42,8 @@
         <header class="topbar">
           <div class="mobile-brand"><span class="brand-mark">Z</span> zehn<span class="brand-light">.ai</span></div>
           <div class="topbar-right">
+            <label class="mobile-project-wrap"><span class="sr-only">Active project</span><select id="mobile-project-select" aria-label="Active project"><option value="">No project</option></select></label>
+            <button class="icon-button mobile-create-project" id="mobile-create-project" aria-label="Create or manage projects">＋</button>
             <span class="online-label"><span class="status-dot"></span> Local workspace</span>
             <button class="icon-button" id="settings-icon" aria-label="Open model settings">⚙</button>
           </div>
@@ -122,6 +130,29 @@
         </div>
         <p class="settings-status" id="settings-status" aria-live="polite"></p>
         <p class="provider-hint">OpenAI · platform.openai.com &nbsp;|&nbsp; Claude · console.anthropic.com<br>Grok · console.x.ai &nbsp;|&nbsp; Gemini · aistudio.google.com</p>
+      </div>
+    </dialog>
+    <dialog id="project-dialog" class="settings-dialog">
+      <form method="dialog" class="dialog-close-row"><button class="icon-button close-button" aria-label="Close projects">×</button></form>
+      <div class="settings-content">
+        <div class="eyebrow"><span class="spark">◈</span> PROJECT WORKSPACE</div>
+        <h2>Project context.</h2>
+        <p class="settings-intro">Keep project instructions and up to 20 text/code reference files for related chats. Files stay local, but selected context is sent to your chosen AI provider. Never add API keys, passwords, or private credentials.</p>
+        <label class="field-label" for="project-editor-select">Choose project</label>
+        <select id="project-editor-select" class="field"><option value="">Create a new project</option></select>
+        <label class="field-label" for="project-name">Project name</label>
+        <input id="project-name" class="field" type="text" maxlength="80" placeholder="e.g. Website redesign">
+        <label class="field-label" for="project-instructions">Project instructions</label>
+        <textarea id="project-instructions" class="field project-instructions" maxlength="4000" placeholder="Goals, preferred style, important constraints..."></textarea>
+        <label class="field-label" for="project-files">Reference files</label>
+        <input id="project-files" class="field project-file-input" type="file" multiple accept=".txt,.md,.markdown,.csv,.json,.html,.css,.js,.mjs,.ts,.tsx,.py,.go,.rs,.java,.sql,.yaml,.yml,.toml,.xml,.sh,.ps1,.log">
+        <p class="project-file-hint">20 files max · 20,000 characters per file · 100,000 total</p>
+        <ul class="project-file-list" id="project-file-list"></ul>
+        <div class="settings-foot">
+          <button type="button" class="text-button hidden" id="delete-project">Delete project</button>
+          <button type="button" class="primary-button" id="save-project">Save project</button>
+        </div>
+        <p class="settings-status" id="project-status" aria-live="polite"></p>
       </div>
     </dialog>
     <script src="/app.js" defer></script>
