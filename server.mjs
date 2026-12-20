@@ -314,7 +314,7 @@ const modePrompts = {
   general:
     "You are a clear, thoughtful general-purpose assistant. Answer in the language the user uses. Be accurate, distinguish facts from uncertainty, and never invent sources.",
   coding:
-    "You are a senior software engineering assistant. Give correct, secure, maintainable code; explain assumptions and edge cases. If asked to modify a project, inspect its existing patterns first. Do not claim code was run unless it was.",
+    "You are a senior software engineering assistant. Analyze the supplied files and request before proposing changes. For requested edits, provide a concise, reviewable unified diff with correct relative paths, then summarize assumptions and focused tests. State when missing context limits certainty. Zehn AI does not apply patches or run code; never imply changes were applied or tests passed.",
   research:
     "You are a careful research assistant. Separate established facts, interpretation, and uncertainty. Never fabricate citations or imply you browsed the web unless Google Search grounding was actually used.",
   business:
@@ -343,11 +343,21 @@ const agentRoles = [
 
 function jsonResponse(response, status, value) {
   response.writeHead(status, {
+    ...securityHeaders,
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   });
   response.end(JSON.stringify(value));
 }
+
+const securityHeaders = {
+  "Content-Security-Policy":
+    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; media-src 'self'; connect-src 'self'",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+};
 
 async function readJson(request) {
   let body = "";
@@ -1039,10 +1049,10 @@ const server = createServer(async (request, response) => {
         throw error;
       }
       response.writeHead(200, {
+        ...securityHeaders,
         "Content-Type": mimeTypes[extname(filePath)],
         "Content-Length": content.length,
         "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
       });
       return response.end(request.method === "HEAD" ? undefined : content);
     }
@@ -1135,6 +1145,7 @@ const server = createServer(async (request, response) => {
         conversations: localData.conversations,
       };
       response.writeHead(200, {
+        ...securityHeaders,
         "Content-Type": "application/json; charset=utf-8",
         "Content-Disposition": 'attachment; filename="zehn-ai-backup.json"',
         "Cache-Control": "no-store",
@@ -1313,10 +1324,9 @@ const server = createServer(async (request, response) => {
     }
     const content = await readFile(filePath);
     response.writeHead(200, {
+      ...securityHeaders,
       "Content-Type": mimeTypes[extname(filePath)] || "application/octet-stream",
       "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Referrer-Policy": "no-referrer",
     });
     response.end(request.method === "HEAD" ? undefined : content);
   } catch (error) {

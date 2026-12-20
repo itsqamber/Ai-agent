@@ -14,7 +14,7 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000), then use **Models & keys** 
 
 ## Projects and reference files
 
-Create a project from the sidebar (or the mobile project selector), add reusable instructions, and attach up to 20 text/code reference files. Files are limited to 20,000 characters each and 100,000 characters total. Projects can be selected for individual conversations and are saved locally. When you send a message with a project selected, its instructions and file contents are included in the request to your chosen provider; only add files you are authorized to share, and never include API keys, passwords, or other credentials. Supported reference types include common text, code, markup, data, and configuration formats. Project files are context only: Zehn AI does not execute uploaded code or modify the original files.
+Create a project from the sidebar (or the mobile project selector), add reusable instructions, and attach up to 20 text/code reference files. Files are limited to 20,000 characters each and 100,000 characters total. Projects can be selected for individual conversations and are saved locally. When you send a message with a project selected, its instructions and file contents are included in the request to your chosen provider; only add files you are authorized to share, and never include API keys, passwords, or other credentials. Supported reference types include common text, code, markup, data, and configuration formats. Coding mode can propose reviewable diffs based on supplied project context, but Zehn AI does not execute uploaded code, apply patches, or modify original files.
 
 | Provider | Environment variable | Default model |
 | --- | --- | --- |
@@ -45,6 +45,7 @@ Google's current API documentation says Veo 3.1 Preview in the Gemini API was sh
 - Google model availability, quotas, output sizes, and API access depend on your account and can change. Video generation has a five-minute server timeout and a 100 MB output-file limit.
 - Team mode makes up to four provider calls per user message; the selected model performs the final synthesis.
 - Live web research is currently available through Google Search grounding in Gemini Research mode. Other modes/providers do not browse. The app does not run submitted code or execute real-world actions.
+- The UI sends a restrictive Content Security Policy and anti-framing, MIME-sniffing, referrer, and permissions headers. These browser protections are not authentication.
 - Keep this development server bound to localhost. Do not expose it to an untrusted network without adding authentication, rate limiting, and production-grade secret management.
 
 ## Scope and next steps

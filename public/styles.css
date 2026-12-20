@@ -110,6 +110,18 @@ h1 span { color: #a790e7; }
 .message-body { max-width: min(100%, 690px); min-width: 0; color: #d8d8e1; font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
 .message.user .message-body { padding: 10px 14px; color: #eeeaf6; background: #24222d; border: 1px solid #363342; border-radius: 12px 12px 3px 12px; white-space: pre-wrap; }
 .message-content { white-space: pre-wrap; }
+.message-content p { margin: 0 0 10px; }
+.message-content p:last-child { margin-bottom: 0; }
+.message-content h1, .message-content h2, .message-content h3, .message-content h4 { margin: 16px 0 8px; color: #eeeaf6; font-family: Manrope, sans-serif; line-height: 1.35; letter-spacing: -.3px; }
+.message-content h1 { font-size: 21px; }
+.message-content h2 { font-size: 18px; }
+.message-content h3 { font-size: 15px; }
+.message-content h4 { font-size: 13px; }
+.message-content ul, .message-content ol { display: grid; gap: 5px; margin: 7px 0 12px; padding-left: 22px; }
+.message-content li { padding-left: 2px; }
+.message-content blockquote { margin: 8px 0; padding: 3px 12px; color: #aaa5b7; border-left: 2px solid #8166ca; }
+.message-content hr { margin: 12px 0; border: 0; border-top: 1px solid #343540; }
+.message-content a { color: #bda9f7; text-decoration: underline; text-underline-offset: 2px; }
 .message-content code { padding: 2px 5px; color: #d9c8ff; background: #282430; border-radius: 4px; font-family: Consolas, monospace; font-size: 12px; }
 .message-content pre { overflow-x: auto; padding: 13px; background: #17181f; border: 1px solid #2b2c35; border-radius: 8px; white-space: pre; }
 .message-content pre code { padding: 0; background: transparent; }

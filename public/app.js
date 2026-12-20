@@ -425,7 +425,7 @@ function renderAnswer(container, text) {
   let offset = 0;
   let match;
   while ((match = codeBlocks.exec(text)) !== null) {
-    container.append(document.createTextNode(text.slice(offset, match.index)));
+    renderMarkdownText(container, text.slice(offset, match.index));
     const pre = document.createElement("pre");
     const code = document.createElement("code");
     if (match[1]) code.className = `language-${match[1]}`;
@@ -434,7 +434,109 @@ function renderAnswer(container, text) {
     container.append(pre);
     offset = codeBlocks.lastIndex;
   }
+  renderMarkdownText(container, text.slice(offset));
+}
+
+function appendInlineFormatting(container, text) {
+  const tokens =
+    /(\*\*.+?\*\*|__.+?__|`[^`\n]+`|\*[^*\n]+\*|_[^_\n]+_|(?:\[[^\]]+\]\(https?:\/\/[^)\s]+\)))/g;
+  let offset = 0;
+  let match;
+  while ((match = tokens.exec(text)) !== null) {
+    container.append(document.createTextNode(text.slice(offset, match.index)));
+    const token = match[0];
+    if (token.startsWith("**") || token.startsWith("__")) {
+      const strong = document.createElement("strong");
+      strong.textContent = token.slice(2, -2);
+      container.append(strong);
+    } else if (token.startsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = token.slice(1, -1);
+      container.append(code);
+    } else if (token.startsWith("*") || token.startsWith("_")) {
+      const emphasis = document.createElement("em");
+      emphasis.textContent = token.slice(1, -1);
+      container.append(emphasis);
+    } else {
+      const [, label, href] = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      const link = document.createElement("a");
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = label;
+      container.append(link);
+    }
+    offset = tokens.lastIndex;
+  }
   container.append(document.createTextNode(text.slice(offset)));
+}
+
+function renderMarkdownText(container, text) {
+  const lines = text.split("\n");
+  let paragraph = [];
+  let list = null;
+
+  function flushParagraph() {
+    if (!paragraph.length) return;
+    const element = document.createElement("p");
+    appendInlineFormatting(element, paragraph.join("\n"));
+    container.append(element);
+    paragraph = [];
+  }
+
+  function closeList() {
+    list = null;
+  }
+
+  for (const line of lines) {
+    const heading = line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    const bullet = line.match(/^ {0,3}[*+-]\s+(.+)$/);
+    const numbered = line.match(/^ {0,3}\d{1,9}[.)]\s+(.+)$/);
+    if (!line.trim()) {
+      flushParagraph();
+      closeList();
+      continue;
+    }
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const element = document.createElement(`h${Math.min(heading[1].length, 4)}`);
+      appendInlineFormatting(element, heading[2]);
+      container.append(element);
+      continue;
+    }
+    if (/^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line)) {
+      flushParagraph();
+      closeList();
+      container.append(document.createElement("hr"));
+      continue;
+    }
+    if (bullet || numbered) {
+      flushParagraph();
+      const type = bullet ? "ul" : "ol";
+      if (!list || list.tagName.toLowerCase() !== type) {
+        closeList();
+        list = document.createElement(type);
+        container.append(list);
+      }
+      const item = document.createElement("li");
+      appendInlineFormatting(item, (bullet || numbered)[1]);
+      list.append(item);
+      continue;
+    }
+    const quote = line.match(/^ {0,3}>\s?(.*)$/);
+    if (quote) {
+      flushParagraph();
+      closeList();
+      const blockquote = document.createElement("blockquote");
+      appendInlineFormatting(blockquote, quote[1]);
+      container.append(blockquote);
+      continue;
+    }
+    closeList();
+    paragraph.push(line);
+  }
+  flushParagraph();
 }
 
 function appendGeneratedMedia(message, media) {
@@ -513,6 +615,9 @@ function updateModeControls() {
   } else if (mode === "research") {
     promptInput.placeholder = "For live web research, select Gemini as the provider...";
     $("#disclaimer").textContent = "Live Google Search grounding is available when Gemini is selected.";
+  } else if (mode === "coding") {
+    promptInput.placeholder = "Describe code, a bug, or the change you want to review...";
+    $("#disclaimer").textContent = "Coding mode can propose a reviewable diff from supplied project files; it does not apply or run changes.";
   } else {
     promptInput.placeholder = "Ask anything, or describe what you want to make...";
     $("#disclaimer").textContent = "AI can make mistakes. Check important information. Your provider's usage and privacy terms apply.";

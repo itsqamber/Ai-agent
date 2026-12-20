@@ -78,6 +78,12 @@ test("projects validate and persist context, conversation links, and key-free ex
   });
   await waitForServer(`${baseUrl}/api/projects`, child);
 
+  const homepage = await fetch(baseUrl);
+  assert.equal(homepage.status, 200);
+  assert.match(homepage.headers.get("content-security-policy"), /default-src 'self'/);
+  assert.equal(homepage.headers.get("x-frame-options"), "DENY");
+  assert.equal(homepage.headers.get("x-content-type-options"), "nosniff");
+
   const create = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -136,6 +142,8 @@ test("projects validate and persist context, conversation links, and key-free ex
   assert.match(systemMessage, /Active project: Website/);
   assert.match(systemMessage, /Prefer accessible HTML\./);
   assert.match(systemMessage, /Use semantic headings\./);
+  assert.match(systemMessage, /reviewable unified diff/i);
+  assert.match(systemMessage, /does not apply patches or run code/i);
 
   const savedMessages = await fetch(
     `${baseUrl}/api/conversations/${conversation.id}`,
