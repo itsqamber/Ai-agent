@@ -3,6 +3,10 @@ const promptInput = $("#prompt");
 const messagesEl = $("#messages");
 const welcomeEl = $("#welcome");
 const providerSelect = $("#provider");
+const providerPicker = $("#provider-picker");
+const providerPickerTrigger = $("#provider-trigger");
+const providerMenu = $("#provider-menu");
+const providerOptionList = $("#provider-options");
 const modeSelect = $("#mode");
 const modePicker = $("#mode-picker");
 const modePickerTrigger = $("#mode-trigger");
@@ -55,6 +59,94 @@ function refreshProviderOptions() {
   });
   if (providerConfigs.some((provider) => provider.id === current)) {
     providerSelect.value = current;
+  }
+  renderProviderPicker();
+}
+
+function renderProviderPicker() {
+  providerOptionList.replaceChildren();
+  for (const provider of providerConfigs) {
+    const option = document.createElement("button");
+    option.className = "provider-option";
+    option.type = "button";
+    option.dataset.provider = provider.id;
+    option.setAttribute("aria-pressed", String(provider.id === providerSelect.value));
+
+    const mark = document.createElement("span");
+    mark.className = `provider-mark provider-mark-${provider.id}`;
+    mark.textContent = {
+      openai: "AI",
+      anthropic: "A",
+      xai: "X",
+      gemini: "✳",
+      ollama: "⌂",
+    }[provider.id] || "AI";
+    mark.setAttribute("aria-hidden", "true");
+
+    const copy = document.createElement("span");
+    copy.className = "provider-option-copy";
+    const name = document.createElement("strong");
+    name.textContent = provider.name;
+    const status = document.createElement("small");
+    status.textContent = provider.configured
+      ? provider.id === "ollama"
+        ? "Local model"
+        : "Ready to use"
+      : "API key needed";
+    copy.append(name, status);
+
+    const state = document.createElement("span");
+    state.className = `provider-option-state${provider.configured ? "" : " needs-key"}`;
+    state.textContent = provider.configured ? "Ready" : "Add key";
+
+    const check = document.createElement("span");
+    check.className = "provider-option-check";
+    check.setAttribute("aria-hidden", "true");
+    check.textContent = "✓";
+
+    option.append(mark, copy, state, check);
+    option.addEventListener("click", () => {
+      providerSelect.value = provider.id;
+      setProviderMenuOpen(false);
+      providerSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    providerOptionList.append(option);
+  }
+  const readyCount = providerConfigs.filter((provider) => provider.configured).length;
+  $("#provider-ready-count").textContent = `${readyCount} of ${providerConfigs.length} ready`;
+  syncProviderPicker();
+}
+
+function syncProviderPicker() {
+  const provider = providerConfigs.find((item) => item.id === providerSelect.value);
+  if (!provider) return;
+  const shortName = {
+    openai: "ChatGPT",
+    anthropic: "Claude",
+    xai: "Grok",
+    gemini: "Gemini",
+    ollama: "Local",
+  }[provider.id] || provider.name;
+  $("#provider-trigger-label").textContent = shortName;
+  $("#provider-trigger-status").textContent = provider.configured
+    ? "Ready"
+    : "Add key";
+  $("#provider-trigger-mark").textContent = {
+    openai: "AI",
+    anthropic: "A",
+    xai: "X",
+    gemini: "✳",
+    ollama: "⌂",
+  }[provider.id] || "AI";
+  providerPickerTrigger.setAttribute(
+    "aria-label",
+    `${provider.name}, ${provider.configured ? "ready" : "API key required"}`,
+  );
+  for (const option of providerOptionList.querySelectorAll(".provider-option")) {
+    option.setAttribute(
+      "aria-pressed",
+      String(option.dataset.provider === provider.id),
+    );
   }
 }
 
@@ -178,6 +270,7 @@ async function openConversation(id) {
     if (providerConfigs.some((provider) => provider.id === chat.provider)) {
       providerSelect.value = chat.provider;
     }
+    syncProviderPicker();
     selectedProjectId = projects.some((project) => project.id === chat.projectId)
       ? chat.projectId
       : null;
@@ -621,9 +714,11 @@ function updateModeControls() {
   if (videoAnalysisMode && providerConfigs.some((provider) => provider.id === "gemini")) {
     providerSelect.value = "gemini";
   }
+  syncProviderPicker();
   $("#video-analysis-controls").classList.toggle("hidden", !videoAnalysisMode);
   $("#aspect-ratio-wrap").classList.toggle("hidden", mode !== "video");
   providerSelect.disabled = mediaMode || videoAnalysisMode;
+  providerPickerTrigger.disabled = providerSelect.disabled;
   $("#multi-agent").disabled =
     mediaMode || videoAnalysisMode || buildMode || groundedResearch;
   if (groundedResearch) $("#multi-agent").checked = false;
@@ -685,6 +780,36 @@ function setModeMenuOpen(open, restoreFocus = false) {
       modeOptions[0]).focus();
   } else if (restoreFocus) {
     modePickerTrigger.focus();
+  }
+}
+
+function getProviderOptions() {
+  return Array.from(providerOptionList.querySelectorAll(".provider-option"));
+}
+
+function positionProviderMenu() {
+  const pickerBounds = providerPicker.getBoundingClientRect();
+  const menuWidth = providerMenu.getBoundingClientRect().width;
+  const minLeft = 14;
+  const maxLeft = Math.max(minLeft, window.innerWidth - menuWidth - 14);
+  const left = Math.max(
+    minLeft,
+    Math.min(pickerBounds.right - menuWidth, maxLeft),
+  );
+  providerMenu.style.left = `${left - pickerBounds.left}px`;
+  providerMenu.style.right = "auto";
+}
+
+function setProviderMenuOpen(open, restoreFocus = false) {
+  const options = getProviderOptions();
+  providerMenu.classList.toggle("hidden", !open);
+  providerPickerTrigger.setAttribute("aria-expanded", String(open));
+  if (open) {
+    positionProviderMenu();
+    (options.find((option) => option.dataset.provider === providerSelect.value) ||
+      options[0])?.focus();
+  } else if (restoreFocus) {
+    providerPickerTrigger.focus();
   }
 }
 
@@ -944,12 +1069,59 @@ modePicker.addEventListener("focusout", () => {
     }
   });
 });
+providerPickerTrigger.addEventListener("click", () => {
+  setProviderMenuOpen(providerPickerTrigger.getAttribute("aria-expanded") !== "true");
+});
+providerPicker.addEventListener("keydown", (event) => {
+  const options = getProviderOptions();
+  if (
+    event.key === "Escape" &&
+    providerPickerTrigger.getAttribute("aria-expanded") === "true"
+  ) {
+    event.preventDefault();
+    setProviderMenuOpen(false, true);
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const currentIndex = options.indexOf(document.activeElement);
+  if (currentIndex < 0) return;
+  event.preventDefault();
+  const nextIndex =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? options.length - 1
+        : (currentIndex + (event.key === "ArrowDown" ? 1 : -1) + options.length) %
+          options.length;
+  options[nextIndex].focus();
+});
+providerPicker.addEventListener("focusout", () => {
+  requestAnimationFrame(() => {
+    if (
+      providerPickerTrigger.getAttribute("aria-expanded") === "true" &&
+      !providerPicker.contains(document.activeElement)
+    ) {
+      setProviderMenuOpen(false);
+    }
+  });
+});
+window.addEventListener("resize", () => {
+  if (providerPickerTrigger.getAttribute("aria-expanded") === "true") {
+    positionProviderMenu();
+  }
+});
 document.addEventListener("pointerdown", (event) => {
   if (
     modePickerTrigger.getAttribute("aria-expanded") === "true" &&
     !modePicker.contains(event.target)
   ) {
     setModeMenuOpen(false);
+  }
+  if (
+    providerPickerTrigger.getAttribute("aria-expanded") === "true" &&
+    !providerPicker.contains(event.target)
+  ) {
+    setProviderMenuOpen(false);
   }
 });
 $("#open-profile").addEventListener("click", editProfile);
@@ -1047,8 +1219,13 @@ $("#open-settings").addEventListener("click", () => openSettings());
 $("#settings-icon").addEventListener("click", () => openSettings());
 providerSelect.addEventListener("change", () => {
   const provider = providerConfigs.find((item) => item.id === providerSelect.value);
+  syncProviderPicker();
   if (provider && !provider.configured) openSettings(provider.id);
   updateModeControls();
+});
+$("#provider-manage").addEventListener("click", () => {
+  setProviderMenuOpen(false);
+  openSettings(providerSelect.value);
 });
 settingsProvider.addEventListener("change", renderSettingsFields);
 document.querySelectorAll(".suggestion").forEach((button) => {
@@ -1080,6 +1257,7 @@ $("#save-settings").addEventListener("click", async () => {
     providerConfigs = result.providers;
     refreshProviderOptions();
     providerSelect.value = providerId;
+    syncProviderPicker();
     status.textContent = "Settings saved locally on this computer.";
     renderSettingsFields();
   } catch (error) {
@@ -1100,6 +1278,7 @@ $("#clear-key").addEventListener("click", async () => {
     providerConfigs = result.providers;
     refreshProviderOptions();
     providerSelect.value = providerId;
+    syncProviderPicker();
     status.textContent = "Saved key removed.";
     renderSettingsFields();
   } catch (error) {

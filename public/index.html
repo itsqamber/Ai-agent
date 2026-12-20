@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#101116">
+    <meta name="theme-color" content="#f5f7f4">
     <title>Zehn AI</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/styles.css">
@@ -136,7 +136,22 @@
                     <option value="9:16">9:16</option>
                   </select><span class="chevron">⌄</span></label>
                   <span class="tool-divider"></span>
-                  <label class="select-wrap provider-select"><span class="tool-glyph">✳</span><select id="provider" aria-label="AI provider"></select><span class="chevron">⌄</span></label>
+                  <div class="provider-picker" id="provider-picker">
+                    <select id="provider" class="hidden" aria-hidden="true" tabindex="-1"></select>
+                    <button class="provider-trigger" id="provider-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="provider-menu">
+                      <span class="provider-trigger-mark" id="provider-trigger-mark" aria-hidden="true">✳</span>
+                      <span class="provider-trigger-copy">
+                        <span class="provider-trigger-label" id="provider-trigger-label">Choose an AI</span>
+                        <span class="provider-trigger-status" id="provider-trigger-status"></span>
+                      </span>
+                      <span class="chevron" aria-hidden="true">⌄</span>
+                    </button>
+                    <div class="provider-menu hidden" id="provider-menu" role="dialog" aria-label="Choose an AI provider">
+                      <div class="provider-menu-heading"><span>Choose your AI</span><span id="provider-ready-count"></span></div>
+                      <div class="provider-options" id="provider-options"></div>
+                      <button class="provider-manage" id="provider-manage" type="button">Manage keys and models <span aria-hidden="true">↗</span></button>
+                    </div>
+                  </div>
                   <span class="tool-divider"></span>
                   <label class="team-toggle" title="Ask three specialist agents, then synthesize their answers">
                     <input type="checkbox" id="multi-agent"><span class="toggle-track"></span><span class="team-label">Team mode</span>
