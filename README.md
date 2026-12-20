@@ -38,6 +38,14 @@ Select **Image** or **Video** in the composer task menu, describe what you want,
 
 Google's current API documentation says Veo 3.1 Preview in the Gemini API was shut down on October 22, 2026; this app therefore uses Gemini Omni Flash for video instead of the retired Veo API model.
 
+## Build a website or web app
+
+Choose **Build website** or **Build web app (PWA)** in the composer, select a provider, and describe the result. Zehn AI packages the generated HTML, CSS, and JavaScript into a downloadable ZIP; PWA scaffolds also include a manifest and service worker. This creates a source project, not a native Android/iOS app, hosted website, or verified production build. Generated code is not executed or deployed by the app. A configured provider key/model is required and usage may incur charges.
+
+## Analyze a video
+
+Choose **Analyze a video** and either select an MP4/WebM file up to 14 MB or paste a public YouTube URL. The video is sent to Gemini for analysis and is not saved by Zehn AI; Google's processing and privacy terms apply. YouTube URL support is provider-controlled and may change. The app does not crawl social-media accounts or download videos from other platforms; use only videos you are authorized to analyze.
+
 ## Notes
 
 - Provider API usage may incur charges and follows the selected provider's privacy and retention policies.

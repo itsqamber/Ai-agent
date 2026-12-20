@@ -71,6 +71,12 @@
           <div class="composer-wrap">
             <div class="composer">
               <textarea id="prompt" rows="1" placeholder="Ask anything, or describe what you want to make..." aria-label="Message"></textarea>
+              <div class="video-analysis-controls hidden" id="video-analysis-controls">
+                <label class="video-file-control">Choose MP4/WebM<input id="video-file" type="file" accept=".mp4,.webm,video/mp4,video/webm"></label>
+                <span class="video-file-name" id="video-file-name">No video selected</span>
+                <input id="video-url" class="video-url-input" type="url" placeholder="Or paste a public YouTube link" aria-label="Public YouTube video URL">
+                <p class="video-analysis-status" id="video-analysis-status" aria-live="polite"></p>
+              </div>
               <div class="composer-tools">
                 <div class="composer-options">
                   <label class="select-wrap"><span class="tool-glyph">◈</span><select id="mode" aria-label="Assistant mode or media creation">
@@ -84,6 +90,13 @@
                     <optgroup label="Create with Gemini">
                       <option value="image">Image</option>
                       <option value="video">Video</option>
+                    </optgroup>
+                    <optgroup label="Analyze with Gemini">
+                      <option value="analyze-video">Analyze a video</option>
+                    </optgroup>
+                    <optgroup label="Build a project">
+                      <option value="build-website">Build website</option>
+                      <option value="build-app">Build web app (PWA)</option>
                     </optgroup>
                   </select><span class="chevron">⌄</span></label>
                   <label class="select-wrap hidden" id="aspect-ratio-wrap"><select id="aspect-ratio" aria-label="Video aspect ratio">

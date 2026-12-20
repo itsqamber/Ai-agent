@@ -42,13 +42,52 @@ test("projects validate and persist context, conversation links, and key-free ex
   const settingsPath = join(dataDirectory, "local-settings.json");
   const port = await availablePort();
   let capturedOllamaRequest;
+  let capturedGeminiRequest;
 
   const mockOllama = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    if (request.url === "/v1beta/interactions") {
+      capturedGeminiRequest = JSON.parse(body);
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(
+        JSON.stringify({
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "text", text: "Mock video analysis" }],
+            },
+          ],
+        }),
+      );
+      return;
+    }
     capturedOllamaRequest = JSON.parse(body);
+    const system = capturedOllamaRequest.messages?.[0]?.content || "";
+    const prompt = capturedOllamaRequest.messages?.[1]?.content || "";
+    const answer = system.includes("builder. Create")
+      ? JSON.stringify({
+          files: prompt.includes("unsafe path")
+            ? [{ path: "../outside.js", content: "unsafe" }]
+            : [
+                { path: "index.html", content: "<!doctype html><title>Generated</title>" },
+                { path: "styles.css", content: "body { color: #222; }" },
+                { path: "app.js", content: "console.log('ready');" },
+                { path: "README.md", content: "Open index.html to get started." },
+                ...(system.includes("progressive web app")
+                  ? [
+                      {
+                        path: "manifest.webmanifest",
+                        content: "{\"name\":\"Generated App\"}",
+                      },
+                      { path: "sw.js", content: "self.addEventListener('fetch', () => {});" },
+                    ]
+                  : []),
+              ],
+        })
+      : "Mock response";
     response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ message: { content: "Mock response" } }));
+    response.end(JSON.stringify({ message: { content: answer } }));
   });
   mockOllama.listen(0, "127.0.0.1");
   await once(mockOllama, "listening");
@@ -61,8 +100,11 @@ test("projects validate and persist context, conversation links, and key-free ex
       PORT: String(port),
       ZEHN_DATA_PATH: dataPath,
       ZEHN_SETTINGS_PATH: settingsPath,
+      ZEHN_GENERATED_PATH: join(dataDirectory, "generated"),
+      ZEHN_GEMINI_API_BASE_URL: `http://127.0.0.1:${mockPort}`,
+      GEMINI_API_KEY: "",
     },
-    stdio: ["ignore", "ignore", "inherit"],
+    stdio: "ignore",
   });
   const baseUrl = `http://127.0.0.1:${port}`;
   t.after(async () => {
@@ -125,6 +167,79 @@ test("projects validate and persist context, conversation links, and key-free ex
     }),
   });
   assert.equal(settingsResponse.status, 200);
+  const geminiSettingsResponse = await fetch(`${baseUrl}/api/settings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "gemini",
+      key: "test-only-gemini-key",
+    }),
+  });
+  assert.equal(geminiSettingsResponse.status, 200);
+
+  const rejectedVideoUrl = await fetch(`${baseUrl}/api/video-analysis`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: "Summarize this.",
+      videoUrl: "https://youtube.com.evil.example/watch?v=abcdef12345",
+    }),
+  });
+  assert.equal(rejectedVideoUrl.status, 400);
+  const rejectedVideoType = await fetch(`${baseUrl}/api/video-analysis`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: "Summarize this.",
+      mimeType: "video/avi",
+      videoBase64: "YWJj",
+    }),
+  });
+  assert.equal(rejectedVideoType.status, 400);
+  const rejectedInvalidVideo = await fetch(`${baseUrl}/api/video-analysis`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: "Summarize this.",
+      mimeType: "video/mp4",
+      videoBase64: "YWJj",
+    }),
+  });
+  assert.equal(rejectedInvalidVideo.status, 400);
+  const youtubeAnalysis = await fetch(`${baseUrl}/api/video-analysis`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: "Summarize key scenes.",
+      videoUrl: "https://youtu.be/abcdef12345?t=10",
+    }),
+  });
+  assert.equal(youtubeAnalysis.status, 200);
+  assert.equal((await youtubeAnalysis.json()).answer, "Mock video analysis");
+  assert.equal(capturedGeminiRequest.store, false);
+  assert.equal(
+    capturedGeminiRequest.input[1].uri,
+    "https://www.youtube.com/watch?v=abcdef12345",
+  );
+
+  const mockVideoBytes = Buffer.alloc(12);
+  mockVideoBytes.write("ftyp", 4, "ascii");
+  const uploadedAnalysis = await fetch(`${baseUrl}/api/video-analysis`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: "Describe this uploaded clip.",
+      mimeType: "video/mp4",
+      videoBase64: mockVideoBytes.toString("base64"),
+    }),
+  });
+  assert.equal(uploadedAnalysis.status, 200);
+  assert.equal((await uploadedAnalysis.json()).answer, "Mock video analysis");
+  assert.equal(capturedGeminiRequest.input[1].mime_type, "video/mp4");
+  assert.equal(
+    capturedGeminiRequest.input[1].data,
+    mockVideoBytes.toString("base64"),
+  );
 
   const chatResponse = await fetch(`${baseUrl}/api/chat`, {
     method: "POST",
@@ -145,6 +260,80 @@ test("projects validate and persist context, conversation links, and key-free ex
   assert.match(systemMessage, /reviewable unified diff/i);
   assert.match(systemMessage, /does not apply patches or run code/i);
 
+  const buildResponse = await fetch(`${baseUrl}/api/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "website",
+      provider: "ollama",
+      projectId: project.id,
+      prompt: "Build a simple website.",
+    }),
+  });
+  assert.equal(buildResponse.status, 200, await buildResponse.clone().text());
+  const build = await buildResponse.json();
+  assert.deepEqual(build.files, [
+    "index.html",
+    "styles.css",
+    "app.js",
+    "README.md",
+  ]);
+  assert.match(capturedOllamaRequest.messages[0].content, /Use semantic headings/);
+  assert.match(build.filename, /^zehn-ai-website-[0-9a-f-]+\.zip$/);
+
+  const archiveResponse = await fetch(`${baseUrl}${build.url}`);
+  assert.equal(archiveResponse.status, 200);
+  assert.equal(archiveResponse.headers.get("content-type"), "application/zip");
+  assert.match(
+    archiveResponse.headers.get("content-disposition"),
+    /attachment; filename="zehn-ai-website-/,
+  );
+  const archive = Buffer.from(await archiveResponse.arrayBuffer());
+  assert.equal(archive.readUInt32LE(0), 0x04034b50);
+  const localNameLength = archive.readUInt16LE(26);
+  const localExtraLength = archive.readUInt16LE(28);
+  const localContentLength = archive.readUInt32LE(22);
+  assert.equal(
+    archive.subarray(30, 30 + localNameLength).toString(),
+    "index.html",
+  );
+  const localContentStart = 30 + localNameLength + localExtraLength;
+  assert.equal(
+    archive
+      .subarray(localContentStart, localContentStart + localContentLength)
+      .toString(),
+    "<!doctype html><title>Generated</title>",
+  );
+  const endRecordOffset = archive.length - 22;
+  assert.equal(archive.readUInt32LE(endRecordOffset), 0x06054b50);
+  const centralDirectoryOffset = archive.readUInt32LE(endRecordOffset + 16);
+  assert.equal(archive.readUInt32LE(centralDirectoryOffset), 0x02014b50);
+
+  const appBuildResponse = await fetch(`${baseUrl}/api/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "app",
+      provider: "ollama",
+      prompt: "Build a small installable app.",
+    }),
+  });
+  assert.equal(appBuildResponse.status, 200);
+  const appBuild = await appBuildResponse.json();
+  assert.ok(appBuild.files.includes("manifest.webmanifest"));
+  assert.ok(appBuild.files.includes("sw.js"));
+
+  const unsafeBuild = await fetch(`${baseUrl}/api/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "website",
+      provider: "ollama",
+      prompt: "Return an unsafe path.",
+    }),
+  });
+  assert.equal(unsafeBuild.status, 502);
+
   const savedMessages = await fetch(
     `${baseUrl}/api/conversations/${conversation.id}`,
     {
@@ -155,7 +344,14 @@ test("projects validate and persist context, conversation links, and key-free ex
         mode: "coding",
         projectId: project.id,
         title: "Website notes",
-        messages: [{ role: "user", content: "Review these notes." }],
+        messages: [
+          { role: "user", content: "Review these notes." },
+          {
+            role: "assistant",
+            content: "Website source is ready.",
+            artifact: { type: "project", url: build.url },
+          },
+        ],
       }),
     },
   );
@@ -180,6 +376,10 @@ test("projects validate and persist context, conversation links, and key-free ex
   assert.equal(
     backup.conversations[0].messages[0].content,
     "Review these notes.",
+  );
+  assert.equal(
+    backup.conversations[0].messages[1].artifact.url,
+    build.url,
   );
   assert.equal(JSON.stringify(backup).includes("test-only-secret"), false);
 

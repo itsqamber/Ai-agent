@@ -205,6 +205,15 @@ h1 span { color: #a790e7; }
 .project-file-list:empty { display: none; }
 .project-file-row { display: flex; justify-content: space-between; gap: 10px; padding: 5px 8px; color: #aaaab6; background: #111218; border-radius: 5px; font-size: 10px; }
 .project-file-remove { color: #cc9b9b; background: transparent; border: 0; cursor: pointer; }
+.video-analysis-controls { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 8px 0 11px; }
+.video-file-control { position: relative; display: inline-flex; align-items: center; min-height: 29px; padding: 0 9px; color: #d7cafa; background: #292632; border: 1px solid #454050; border-radius: 6px; cursor: pointer; font-size: 10px; }
+.video-file-control input { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; }
+.video-file-control:focus-within { outline: 2px solid #806bb1; outline-offset: 2px; }
+.video-file-name { overflow: hidden; color: #898a97; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.video-url-input { grid-column: 1 / -1; width: 100%; height: 31px; padding: 0 9px; color: #e4e3eb; background: #111218; border: 1px solid #30313b; border-radius: 6px; outline: 0; font-size: 10px; }
+.video-url-input:focus { border-color: #806bb1; }
+.video-analysis-status { grid-column: 1 / -1; min-height: 0; margin: 0; color: #797a86; font-size: 9px; }
+.video-analysis-status.error { color: #ff9999; }
 
 @media (max-width: 720px) {
   .mobile-project-wrap { display: block; }

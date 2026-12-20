@@ -14,6 +14,7 @@ let projects = [];
 let selectedProjectId = null;
 let editingProjectId = null;
 let projectFiles = [];
+let videoAnalysisFile = null;
 let profile = { name: "", memories: [] };
 let busy = false;
 
@@ -186,6 +187,7 @@ async function openConversation(id) {
     for (const message of conversation) {
       const element = appendMessage(message.role, message.content, message.meta || "");
       if (message.media) appendGeneratedMedia(element, message.media);
+      if (message.artifact) appendBuildArtifact(element, message.artifact);
       if (message.sources) appendSources(element, message.sources);
     }
     renderHistory();
@@ -564,6 +566,15 @@ function appendGeneratedMedia(message, media) {
   body.append(download);
 }
 
+function appendBuildArtifact(message, artifact) {
+  const link = document.createElement("a");
+  link.className = "media-download";
+  link.href = artifact.url;
+  link.download = artifact.filename;
+  link.textContent = `Download ${artifact.filename}`;
+  message.querySelector(".message-body").append(link);
+}
+
 function appendSources(message, sources) {
   if (!Array.isArray(sources) || !sources.length) return;
   const section = document.createElement("section");
@@ -598,10 +609,17 @@ function appendSources(message, sources) {
 function updateModeControls() {
   const mode = $("#mode").value;
   const mediaMode = mode === "image" || mode === "video";
+  const videoAnalysisMode = mode === "analyze-video";
+  const buildMode = mode === "build-website" || mode === "build-app";
   const groundedResearch = mode === "research" && providerSelect.value === "gemini";
+  if (videoAnalysisMode && providerConfigs.some((provider) => provider.id === "gemini")) {
+    providerSelect.value = "gemini";
+  }
+  $("#video-analysis-controls").classList.toggle("hidden", !videoAnalysisMode);
   $("#aspect-ratio-wrap").classList.toggle("hidden", mode !== "video");
-  providerSelect.disabled = mediaMode;
-  $("#multi-agent").disabled = mediaMode || groundedResearch;
+  providerSelect.disabled = mediaMode || videoAnalysisMode;
+  $("#multi-agent").disabled =
+    mediaMode || videoAnalysisMode || buildMode || groundedResearch;
   if (groundedResearch) $("#multi-agent").checked = false;
   if (mode === "image") {
     promptInput.placeholder = "Describe the image you want Gemini to create...";
@@ -609,6 +627,12 @@ function updateModeControls() {
   } else if (mode === "video") {
     promptInput.placeholder = "Describe the video scene, action, camera, and style...";
     $("#disclaimer").textContent = "Gemini video generation may take several minutes and may incur charges.";
+  } else if (videoAnalysisMode) {
+    promptInput.placeholder = "What would you like to learn from this video?";
+    $("#disclaimer").textContent = "Gemini analyzes your selected video or public YouTube link. Video content is sent to Google; size, access, and quota limits apply.";
+    $("#video-analysis-status").textContent =
+      "Short MP4/WebM files up to 14 MB or public YouTube links.";
+    $("#video-analysis-status").classList.remove("error");
   } else if (groundedResearch) {
     promptInput.placeholder = "Ask a question to research with Google Search...";
     $("#disclaimer").textContent = "Gemini Research uses Google Search and shows source links; search usage may require paid API access.";
@@ -618,6 +642,12 @@ function updateModeControls() {
   } else if (mode === "coding") {
     promptInput.placeholder = "Describe code, a bug, or the change you want to review...";
     $("#disclaimer").textContent = "Coding mode can propose a reviewable diff from supplied project files; it does not apply or run changes.";
+  } else if (buildMode) {
+    promptInput.placeholder =
+      mode === "build-website"
+        ? "Describe the website you want built..."
+        : "Describe the web app you want built...";
+    $("#disclaimer").textContent = "Build creates a downloadable source ZIP; it does not run or deploy it. Provider use may incur charges.";
   } else {
     promptInput.placeholder = "Ask anything, or describe what you want to make...";
     $("#disclaimer").textContent = "AI can make mistakes. Check important information. Your provider's usage and privacy terms apply.";
@@ -631,41 +661,99 @@ function setBusy(value) {
   busy = value;
   $("#send").disabled = value;
   promptInput.disabled = value;
+  $("#video-file").disabled = value;
+  $("#video-url").disabled = value;
   $("#send").innerHTML = value ? "<span>…</span>" : "<span>↑</span>";
 }
 
+function readVideoAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const separator = result.indexOf(",");
+      if (separator < 0) {
+        reject(new Error("Could not read the selected video."));
+        return;
+      }
+      resolve(result.slice(separator + 1));
+    };
+    reader.onerror = () => reject(new Error("Could not read the selected video."));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function sendMessage(text = promptInput.value.trim()) {
-  if (!text || busy) return;
   const mode = $("#mode").value;
   const mediaMode = mode === "image" || mode === "video";
+  const videoAnalysisMode = mode === "analyze-video";
+  const buildMode = mode === "build-website" || mode === "build-app";
+  if (videoAnalysisMode && !text) {
+    text = "Summarize the key scenes and events, with timestamps where possible.";
+  }
+  if (!text || busy) return;
+  if (videoAnalysisMode && !videoAnalysisFile && !$("#video-url").value.trim()) {
+    $("#video-analysis-status").textContent =
+      "Choose an MP4/WebM file or paste a public YouTube link first.";
+    $("#video-analysis-status").classList.add("error");
+    return;
+  }
   welcomeEl.classList.add("hidden");
   messagesEl.classList.remove("hidden");
   conversation.push({ role: "user", content: text });
   appendMessage("user", text);
   promptInput.value = "";
   promptInput.style.height = "auto";
-  const typing = appendMessage("assistant", mediaMode ? `Creating ${mode}…` : "Thinking…");
+  const typing = appendMessage(
+    "assistant",
+    mediaMode
+      ? `Creating ${mode}…`
+      : buildMode
+        ? "Building your project…"
+        : "Thinking…",
+  );
   typing.querySelector(".message-content").classList.add("typing");
   setBusy(true);
   try {
     await saveConversation();
-    const result = await api(mediaMode ? "/api/media" : "/api/chat", {
+    let endpoint = "/api/chat";
+    let requestBody;
+    if (mediaMode) {
+      endpoint = "/api/media";
+      requestBody = {
+        type: mode,
+        prompt: text,
+        aspectRatio: $("#aspect-ratio").value,
+      };
+    } else if (buildMode) {
+      endpoint = "/api/build";
+      requestBody = {
+        type: mode === "build-website" ? "website" : "app",
+        prompt: text,
+        provider: providerSelect.value,
+        projectId: selectedProjectId,
+      };
+    } else if (videoAnalysisMode) {
+      endpoint = "/api/video-analysis";
+      requestBody = { prompt: text, projectId: selectedProjectId };
+      if (videoAnalysisFile) {
+        requestBody.mimeType = videoAnalysisFile.mimeType;
+        requestBody.videoBase64 = await readVideoAsBase64(videoAnalysisFile.file);
+      } else {
+        requestBody.videoUrl = $("#video-url").value.trim();
+      }
+    } else {
+      requestBody = {
+        provider: providerSelect.value,
+        mode,
+        multiAgent: $("#multi-agent").checked,
+        projectId: selectedProjectId,
+        messages: conversation.slice(-20),
+      };
+    }
+    const result = await api(endpoint, {
       method: "POST",
-      body: JSON.stringify(
-        mediaMode
-          ? {
-              type: mode,
-              prompt: text,
-              aspectRatio: $("#aspect-ratio").value,
-            }
-          : {
-              provider: providerSelect.value,
-              mode,
-              multiAgent: $("#multi-agent").checked,
-              projectId: selectedProjectId,
-              messages: conversation.slice(-20),
-            },
-      ),
+      body: JSON.stringify(requestBody),
     });
     typing.remove();
     if (mediaMode) {
@@ -687,6 +775,43 @@ async function sendMessage(text = promptInput.value.trim()) {
         `Google Gemini · ${result.model}`,
       );
       appendGeneratedMedia(generated, savedMedia);
+      await saveConversation();
+      return;
+    }
+    if (videoAnalysisMode) {
+      const meta = `Gemini video analysis · ${result.model}`;
+      conversation.push({
+        role: "assistant",
+        content: result.answer,
+        meta,
+        createdAt: new Date().toISOString(),
+      });
+      appendMessage("assistant", result.answer, meta);
+      videoAnalysisFile = null;
+      $("#video-file").value = "";
+      $("#video-file-name").textContent = "No video selected";
+      $("#video-url").value = "";
+      await saveConversation();
+      return;
+    }
+    if (buildMode) {
+      const artifact = {
+        type: "project",
+        url: result.url,
+        filename: result.filename,
+      };
+      const answer = `## Your ${result.type === "website" ? "website" : "web app"} source is ready\n\nIncluded files:\n${result.files.map((file) => `- \`${file}\``).join("\n")}`;
+      const meta =
+        `${providerConfigs.find((item) => item.id === providerSelect.value)?.name || "AI"} · ${result.model}`;
+      conversation.push({
+        role: "assistant",
+        content: answer,
+        meta,
+        artifact,
+        createdAt: new Date().toISOString(),
+      });
+      const generated = appendMessage("assistant", answer, meta);
+      appendBuildArtifact(generated, artifact);
       await saveConversation();
       return;
     }
@@ -747,6 +872,45 @@ function renderSettingsFields() {
 $("#send").addEventListener("click", () => sendMessage());
 $("#mode").addEventListener("change", updateModeControls);
 $("#open-profile").addEventListener("click", editProfile);
+$("#video-file").addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  const extension = file.name.toLowerCase().split(".").pop();
+  const expectedMime =
+    extension === "mp4"
+      ? "video/mp4"
+      : extension === "webm"
+        ? "video/webm"
+        : "";
+  const mimeType = file.type || expectedMime;
+  const status = $("#video-analysis-status");
+  if (!expectedMime || mimeType !== expectedMime) {
+    status.textContent = "Only MP4 and WebM videos are supported.";
+    status.classList.add("error");
+    event.target.value = "";
+    return;
+  }
+  if (file.size === 0 || file.size > 14 * 1024 * 1024) {
+    status.textContent = "Choose a non-empty video file up to 14 MB.";
+    status.classList.add("error");
+    event.target.value = "";
+    return;
+  }
+  videoAnalysisFile = { file, mimeType };
+  $("#video-url").value = "";
+  $("#video-file-name").textContent = file.name;
+  status.textContent = "The selected video is sent to Gemini only when you submit.";
+  status.classList.remove("error");
+});
+$("#video-url").addEventListener("input", (event) => {
+  if (!event.target.value.trim()) return;
+  videoAnalysisFile = null;
+  $("#video-file").value = "";
+  $("#video-file-name").textContent = "No video selected";
+  $("#video-analysis-status").textContent =
+    "Only public YouTube links are accepted.";
+  $("#video-analysis-status").classList.remove("error");
+});
 $("#create-project").addEventListener("click", openProjectDialog);
 $("#mobile-create-project").addEventListener("click", openProjectDialog);
 $("#manage-projects").addEventListener("click", openProjectDialog);
