@@ -7,6 +7,9 @@ const settingsProvider = $("#settings-provider");
 const settingsDialog = $("#settings-dialog");
 let providerConfigs = [];
 let conversation = [];
+let currentConversationId = null;
+let savedConversations = [];
+let profile = { name: "", memories: [] };
 let busy = false;
 
 async function api(path, options = {}) {
@@ -48,6 +51,147 @@ async function loadConfig() {
   const result = await api("/api/config");
   providerConfigs = result.providers;
   refreshProviderOptions();
+}
+
+async function loadState() {
+  const result = await api("/api/state");
+  profile = result.profile;
+  savedConversations = result.conversations;
+  renderProfile();
+  renderHistory();
+}
+
+function renderProfile() {
+  $("#profile-name").textContent = profile.name || "Your profile";
+}
+
+function renderHistory() {
+  const list = $("#history-list");
+  list.replaceChildren();
+  $("#chat-count").textContent = String(savedConversations.length);
+  if (!savedConversations.length) {
+    const empty = document.createElement("p");
+    empty.className = "history-empty";
+    empty.textContent = "Your conversations will appear here.";
+    list.append(empty);
+    return;
+  }
+  for (const chat of savedConversations) {
+    const row = document.createElement("div");
+    row.className = `history-row${chat.id === currentConversationId ? " active" : ""}`;
+    const open = document.createElement("button");
+    open.className = "history-open";
+    open.type = "button";
+    open.textContent = chat.title || "New conversation";
+    open.title = `${chat.title} · ${chat.messageCount} messages`;
+    open.addEventListener("click", () => openConversation(chat.id));
+    const remove = document.createElement("button");
+    remove.className = "history-delete";
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Delete ${chat.title}`);
+    remove.addEventListener("click", () => deleteConversation(chat.id));
+    row.append(open, remove);
+    list.append(row);
+  }
+}
+
+async function saveConversation() {
+  if (!currentConversationId) {
+    const created = await api("/api/conversations", {
+      method: "POST",
+      body: JSON.stringify({ provider: providerSelect.value, mode: $("#mode").value }),
+    });
+    currentConversationId = created.conversation.id;
+  }
+  const firstUserMessage = conversation.find((message) => message.role === "user");
+  const result = await api(`/api/conversations/${currentConversationId}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      provider: providerSelect.value,
+      mode: ["general", "coding", "research", "business", "personal"].includes($("#mode").value)
+        ? $("#mode").value
+        : "general",
+      title: firstUserMessage?.content || "New conversation",
+      messages: conversation,
+    }),
+  });
+  const updated = result.conversation;
+  savedConversations = [
+    updated,
+    ...savedConversations.filter((chat) => chat.id !== updated.id),
+  ].slice(0, 100);
+  renderHistory();
+}
+
+async function openConversation(id) {
+  try {
+    const result = await api(`/api/conversations/${id}`);
+    const chat = result.conversation;
+    currentConversationId = chat.id;
+    conversation = chat.messages;
+    if (providerConfigs.some((provider) => provider.id === chat.provider)) {
+      providerSelect.value = chat.provider;
+    }
+    if (["general", "coding", "research", "business", "personal"].includes(chat.mode)) {
+      $("#mode").value = chat.mode;
+    }
+    updateModeControls();
+    welcomeEl.classList.add("hidden");
+    messagesEl.classList.remove("hidden");
+    messagesEl.replaceChildren();
+    for (const message of conversation) {
+      const element = appendMessage(message.role, message.content, message.meta || "");
+      if (message.media) appendGeneratedMedia(element, message.media);
+      if (message.sources) appendSources(element, message.sources);
+    }
+    renderHistory();
+  } catch (error) {
+    appendMessage("assistant", `Chat load nahi ho saki: ${error.message}`);
+  }
+}
+
+async function deleteConversation(id) {
+  const chat = savedConversations.find((item) => item.id === id);
+  if (!chat || !window.confirm(`"${chat.title}" delete karni hai?`)) return;
+  try {
+    await api(`/api/conversations/${id}`, { method: "DELETE" });
+    savedConversations = savedConversations.filter((item) => item.id !== id);
+    if (currentConversationId === id) resetConversation();
+    renderHistory();
+  } catch (error) {
+    appendMessage("assistant", `Chat delete nahi ho saki: ${error.message}`);
+  }
+}
+
+function resetConversation() {
+  currentConversationId = null;
+  conversation = [];
+  messagesEl.replaceChildren();
+  messagesEl.classList.add("hidden");
+  welcomeEl.classList.remove("hidden");
+  renderHistory();
+}
+
+async function editProfile() {
+  const name = window.prompt("Aap ko kis naam se bulaun?", profile.name || "");
+  if (name === null) return;
+  const memories = profile.memories.slice();
+  const note = window.prompt(
+    "Koi nayi baat ya preference yaad rakhni hai? Khali chhorein to skip ho jayega.",
+    "",
+  );
+  if (note?.trim()) memories.push(note.trim().slice(0, 500));
+  try {
+    const result = await api("/api/profile", {
+      method: "PUT",
+      body: JSON.stringify({ name: name.trim(), memories: [...new Set(memories)].slice(-50) }),
+    });
+    profile = result.profile;
+    renderProfile();
+  } catch (error) {
+    appendMessage("assistant", `Profile save nahi ho saka: ${error.message}`);
+  }
 }
 
 function appendMessage(role, text, meta = "") {
@@ -201,6 +345,7 @@ async function sendMessage(text = promptInput.value.trim()) {
   typing.querySelector(".message-content").classList.add("typing");
   setBusy(true);
   try {
+    await saveConversation();
     const result = await api(mediaMode ? "/api/media" : "/api/chat", {
       method: "POST",
       body: JSON.stringify(
@@ -220,26 +365,48 @@ async function sendMessage(text = promptInput.value.trim()) {
     });
     typing.remove();
     if (mediaMode) {
+      const savedMedia = {
+        type: result.type,
+        url: result.url,
+        model: result.model,
+      };
       conversation.push({
         role: "assistant",
         content: `Generated ${mode} using Google Gemini.`,
+        meta: `Google Gemini · ${result.model}`,
+        media: savedMedia,
+        createdAt: new Date().toISOString(),
       });
       const generated = appendMessage(
         "assistant",
         `Your ${mode} is ready.`,
         `Google Gemini · ${result.model}`,
       );
-      appendGeneratedMedia(generated, result);
+      appendGeneratedMedia(generated, savedMedia);
+      await saveConversation();
       return;
     }
-    conversation.push({ role: "assistant", content: result.answer });
-    const teamMeta = result.agents.length
-      ? `Team synthesis · ${result.agents.join(" · ")}`
-      : result.sources?.length
-        ? `Google Search · ${result.sources.length} sources`
-        : providerConfigs.find((item) => item.id === providerSelect.value)?.name || "";
+    if (result.profile) {
+      profile = result.profile;
+      renderProfile();
+    }
+    const teamMeta = result.memorySaved
+      ? "Saved to local memory"
+      : result.agents.length
+        ? `Team synthesis · ${result.agents.join(" · ")}`
+        : result.sources?.length
+          ? `Google Search · ${result.sources.length} sources`
+          : providerConfigs.find((item) => item.id === providerSelect.value)?.name || "";
+    conversation.push({
+      role: "assistant",
+      content: result.answer,
+      meta: teamMeta,
+      sources: result.sources || [],
+      createdAt: new Date().toISOString(),
+    });
     const answerMessage = appendMessage("assistant", result.answer, teamMeta);
     appendSources(answerMessage, result.sources);
+    await saveConversation();
     if (result.warnings?.length) {
       appendMessage("assistant", `Some specialist agents could not respond: ${result.warnings.join(" ")}`);
     }
@@ -275,6 +442,7 @@ function renderSettingsFields() {
 
 $("#send").addEventListener("click", () => sendMessage());
 $("#mode").addEventListener("change", updateModeControls);
+$("#open-profile").addEventListener("click", editProfile);
 promptInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
@@ -286,10 +454,7 @@ promptInput.addEventListener("input", () => {
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
 });
 $("#new-chat").addEventListener("click", () => {
-  conversation = [];
-  messagesEl.replaceChildren();
-  messagesEl.classList.add("hidden");
-  welcomeEl.classList.remove("hidden");
+  resetConversation();
   promptInput.focus();
 });
 $("#open-settings").addEventListener("click", () => openSettings());
@@ -357,7 +522,7 @@ $("#clear-key").addEventListener("click", async () => {
   }
 });
 
-loadConfig().catch((error) => {
-  appendMessage("assistant", `Could not load provider settings: ${error.message}`);
+Promise.all([loadConfig(), loadState()]).catch((error) => {
+  appendMessage("assistant", `Local server se data load nahi ho saka: ${error.message}`);
 });
 updateModeControls();

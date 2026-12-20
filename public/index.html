@@ -20,8 +20,13 @@
           <button class="nav-item active"><span class="nav-icon">◈</span> AI Chat</button>
           <button class="nav-item" id="open-settings"><span class="nav-icon">⚙</span> Models &amp; keys <span class="nav-arrow">↗</span></button>
         </div>
+        <div class="history-section">
+          <div class="history-heading"><p class="side-label">RECENT CHATS</p><span id="chat-count">0</span></div>
+          <div class="history-list" id="history-list" aria-label="Saved conversations"></div>
+        </div>
         <div class="sidebar-bottom">
-          <div class="local-note"><span class="status-dot"></span><span>Local-first<br><small>Keys saved only on this computer</small></span></div>
+          <button class="local-note profile-button" id="open-profile"><span class="status-dot"></span><span><b id="profile-name">Your profile</b><small>Local memory &amp; preferences</small></span><span class="profile-edit">Edit</span></button>
+          <p class="local-data-note">Chats and memories stay on this computer. Back up <code>.local-data.json</code> if you want to keep them.</p>
           <p class="version">ZEHN AI <span>·</span> LOCAL</p>
         </div>
       </aside>

@@ -10,7 +10,7 @@ Requires Node.js 20 or newer. No npm dependencies are required.
 npm start
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000), then use **Models & keys** to add a provider key and select a model. Keys entered in the UI are saved in the local, Git-ignored `.local-settings.json` file so they survive restarts. The file contains plaintext secrets; protect the computer and never share or commit it. You can instead provide keys as environment variables before starting:
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000), then use **Models & keys** to add a provider key and select a model. Keys entered in the UI are saved in the local, Git-ignored `.local-settings.json` file so they survive restarts. The file contains plaintext secrets; protect the computer and never share or commit it. Chat history, the personal name, and explicitly saved notes are stored locally in `.local-data.json`; up to 100 conversations are retained. The app recognizes name-saving requests such as “mera naam Qamber hai, yaad rakhna” and “Qamber ha ye save kr lo”. Select a past chat from **Recent chats**, or click the profile card to edit local memory. Back up these files yourself if you want to keep them across device changes.
 
 | Provider | Environment variable | Default model |
 | --- | --- | --- |
@@ -42,3 +42,9 @@ Google's current API documentation says Veo 3.1 Preview in the Gemini API was sh
 - Team mode makes up to four provider calls per user message; the selected model performs the final synthesis.
 - Live web research is currently available through Google Search grounding in Gemini Research mode. Other modes/providers do not browse. The app does not run submitted code or execute real-world actions.
 - Keep this development server bound to localhost. Do not expose it to an untrusted network without adding authentication, rate limiting, and production-grade secret management.
+
+## Scope and next steps
+
+This is a personal local app, not a copy of proprietary ChatGPT or Claude internals. Public product docs describe features such as project knowledge, file analysis, web research, and generated artifacts; this version has local chat history, saved user memory, Gemini-grounded research, and Gemini image/video generation. It does not automatically crawl social networks or analyze every video on the internet. That requires permissioned source access, platform APIs, and separate ingestion/storage limits. Only use sources and media you have the right to access.
+
+Public feature references: [ChatGPT capabilities](https://help.openai.com/en/articles/9260256-chatgpt-capabilities-overview), [ChatGPT deep research](https://help.openai.com/en/articles/10500283-deep-research-in-chatgpt), [Claude projects](https://support.claude.com/en/articles/9517075-what-are-projects), and [Claude web search](https://support.claude.com/en/articles/10684626-enable-and-use-web-search).

@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,10 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const publicRoot = resolve(root, "public");
 const generatedRoot = resolve(root, "generated");
 const localSettingsPath = resolve(root, ".local-settings.json");
+const localDataPath = resolve(
+  root,
+  process.env.ZEHN_DATA_PATH || ".local-data.json",
+);
 const port = Number(process.env.PORT || 3000);
 
 const providers = {
@@ -113,7 +117,68 @@ async function saveLocalSettings() {
   });
 }
 
+const localData = {
+  profile: { name: "", memories: [] },
+  conversations: [],
+};
+let dataWriteQueue = Promise.resolve();
+
+async function loadLocalData() {
+  let saved;
+  try {
+    saved = JSON.parse(await readFile(localDataPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw new Error(`Could not read local chat data: ${error.message}`);
+  }
+  if (saved.profile && typeof saved.profile === "object") {
+    if (typeof saved.profile.name === "string") {
+      localData.profile.name = saved.profile.name.slice(0, 80);
+    }
+    if (Array.isArray(saved.profile.memories)) {
+      localData.profile.memories = saved.profile.memories
+        .filter((memory) => typeof memory === "string")
+        .map((memory) => memory.slice(0, 500))
+        .slice(-50);
+    }
+  }
+  if (Array.isArray(saved.conversations)) {
+    localData.conversations = saved.conversations
+      .filter(
+        (conversation) =>
+          conversation &&
+          typeof conversation.id === "string" &&
+          Array.isArray(conversation.messages),
+      )
+      .slice(-100);
+  }
+}
+
+function saveLocalData() {
+  const contents = JSON.stringify(localData, null, 2);
+  dataWriteQueue = dataWriteQueue
+    .catch((error) => {
+      console.error("Previous local data save failed:", error);
+    })
+    .then(async () => {
+      const temporaryPath = `${localDataPath}.${randomUUID()}.tmp`;
+      await writeFile(temporaryPath, contents, {
+        encoding: "utf8",
+        mode: 0o600,
+        flag: "wx",
+      });
+      try {
+        await rename(temporaryPath, localDataPath);
+      } catch (error) {
+        await unlink(temporaryPath).catch(() => {});
+        throw error;
+      }
+    });
+  return dataWriteQueue;
+}
+
 await loadLocalSettings();
+await loadLocalData();
 
 const modePrompts = {
   general:
@@ -204,11 +269,137 @@ function normalizedMessages(messages) {
   });
 }
 
-async function fetchWithTimeout(url, options) {
+function validDisplayName(name) {
+  return (
+    typeof name === "string" &&
+    name.trim().length >= 2 &&
+    name.trim().length <= 80 &&
+    !/[\r\n<>]/.test(name)
+  );
+}
+
+function extractSavedName(message) {
+  const patterns = [
+    /(?:mera\s+naam|mera\s+nam|my\s+name\s+is|call\s+me)\s+([\p{L}][\p{L}'-]{1,39})/iu,
+    /^\s*([\p{L}][\p{L}'-]{1,39})\s+(?:ha|hai)\b.*(?:save|yaad|remember|store)/iu,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(message);
+    if (match && validDisplayName(match[1])) return match[1];
+  }
+  return null;
+}
+
+function looksLikeMemoryRequest(message) {
+  return /(?:\bremember\b|\bsave\s+(?:this|it|that|kr\s+lo)\b|\bkeep\s+in\s+mind\b|\byaad\s+(?:rakh(?:o|na)?|kr\s+lo)\b)/iu.test(
+    message,
+  );
+}
+
+function profileInstructions() {
+  const details = [];
+  if (localData.profile.name) {
+    details.push(`The user's preferred name is ${localData.profile.name}.`);
+  }
+  if (localData.profile.memories.length) {
+    details.push(
+      `User-approved saved facts and preferences:\n- ${localData.profile.memories.join("\n- ")}`,
+    );
+  }
+  return details.length
+    ? `\n\nUse these locally saved user preferences when relevant. Do not claim to remember anything that is not listed here:\n${details.join("\n")}`
+    : "";
+}
+
+function conversationSummary(conversation) {
+  return {
+    id: conversation.id,
+    title: conversation.title,
+    updatedAt: conversation.updatedAt,
+    messageCount: conversation.messages.length,
+  };
+}
+
+function safeStoredMessages(messages) {
+  if (!Array.isArray(messages) || messages.length > 200) {
+    throw Object.assign(
+      new Error("A conversation can contain up to 200 messages."),
+      { status: 400 },
+    );
+  }
+  return messages.map((message) => {
+    if (
+      !message ||
+      !["user", "assistant"].includes(message.role) ||
+      typeof message.content !== "string" ||
+      message.content.length > 20_000
+    ) {
+      throw Object.assign(new Error("A saved chat message is invalid."), {
+        status: 400,
+      });
+    }
+    const saved = {
+      role: message.role,
+      content: message.content,
+      createdAt:
+        typeof message.createdAt === "string"
+          ? message.createdAt
+          : new Date().toISOString(),
+    };
+    if (typeof message.meta === "string") saved.meta = message.meta.slice(0, 200);
+    if (["image", "video"].includes(message.media?.type)) {
+      const match = /^\/generated\/([0-9a-f-]+\.(?:jpg|mp4|png|webp))$/i.exec(
+        message.media.url || "",
+      );
+      if (match) {
+        saved.media = { type: message.media.type, url: `/generated/${match[1]}` };
+      }
+    }
+    if (Array.isArray(message.sources)) {
+      saved.sources = message.sources
+        .filter((source) => {
+          if (!source || typeof source.url !== "string") return false;
+          try {
+            return ["http:", "https:"].includes(new URL(source.url).protocol);
+          } catch {
+            return false;
+          }
+        })
+        .slice(0, 20)
+        .map((source) => ({
+          title: typeof source.title === "string" ? source.title.slice(0, 300) : "",
+          url: source.url,
+        }));
+    }
+    return saved;
+  });
+}
+
+async function fetchJsonWithTimeout(url, options, timeoutMs = 90_000) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw Object.assign(
+        new Error("The provider returned an unreadable response."),
+        { status: 502 },
+      );
+    }
+    return { response, result };
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw Object.assign(new Error("The provider request timed out."), {
+        status: 502,
+      });
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -241,7 +432,7 @@ async function callGemini(system, messages, tools = []) {
   let response;
   let result;
   try {
-    response = await fetchWithTimeout(
+    ({ response, result } = await fetchJsonWithTimeout(
       "https://generativelanguage.googleapis.com/v1beta/interactions",
       {
         method: "POST",
@@ -252,16 +443,27 @@ async function callGemini(system, messages, tools = []) {
         },
         body: JSON.stringify(body),
       },
-    );
-    result = await response.json();
+    ));
   } catch (error) {
     const message =
-      error.name === "AbortError"
-        ? "Gemini request timed out."
+      error.status
+        ? error.message
         : "Could not connect to Gemini. Check the server's network connection.";
-    throw Object.assign(new Error(message), { status: 502 });
+    throw Object.assign(new Error(message), { status: error.status || 502 });
   }
   if (!response.ok) {
+    if ([401, 403].includes(response.status)) {
+      throw Object.assign(
+        new Error(`Gemini rejected the request (HTTP ${response.status}). Check the saved key, model access, and Google AI Studio project.`),
+        { status: 502 },
+      );
+    }
+    if (response.status === 429) {
+      throw Object.assign(
+        new Error("Gemini quota or rate limit reached. Check your Google AI Studio quota/billing and try again later."),
+        { status: 502 },
+      );
+    }
     const detail =
       result.error?.message ||
       result.message ||
@@ -364,30 +566,33 @@ async function callProvider(providerId, system, messages) {
   }
 
   let response;
+  let result;
   try {
-    response = await fetchWithTimeout(url, {
+    ({ response, result } = await fetchJsonWithTimeout(url, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-    });
+    }));
   } catch (error) {
     const message =
-      error.name === "AbortError"
-        ? "The provider request timed out."
-        : `Could not connect to ${provider.name}. Check the server's network and provider URL.`;
-    throw Object.assign(new Error(message), { status: 502 });
-  }
-
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw Object.assign(
-      new Error(`${provider.name} returned an unreadable response.`),
-      { status: 502 },
-    );
+      error.status
+        ? error.message
+        : `Could not connect to ${provider.name}. Check the internet connection and confirm the app is open at http://127.0.0.1:3000.`;
+    throw Object.assign(new Error(message), { status: error.status || 502 });
   }
   if (!response.ok) {
+    if ([401, 403].includes(response.status)) {
+      throw Object.assign(
+        new Error(`${provider.name} rejected the request (HTTP ${response.status}). Check the saved API key, model access, and billing.`),
+        { status: 502 },
+      );
+    }
+    if (response.status === 429) {
+      throw Object.assign(
+        new Error(`${provider.name} quota or rate limit reached. Check your provider account and try again later.`),
+        { status: 502 },
+      );
+    }
     const detail =
       result.error?.message ||
       result.message ||
@@ -428,8 +633,38 @@ async function chat(body) {
       status: 400,
     });
   }
+  const latestUserMessage = [...messages]
+    .reverse()
+    .find((message) => message.role === "user");
+  if (latestUserMessage) {
+    const savedName = extractSavedName(latestUserMessage.content);
+    if (savedName) {
+      localData.profile.name = savedName;
+      await saveLocalData();
+      return {
+        answer: `Theek hai, ${savedName} — aap ka naam is computer par save kar diya.`,
+        agents: [],
+        memorySaved: true,
+        profile: localData.profile,
+      };
+    }
+    if (looksLikeMemoryRequest(latestUserMessage.content)) {
+      const fact = latestUserMessage.content.trim().slice(0, 500);
+      if (!localData.profile.memories.includes(fact)) {
+        localData.profile.memories.push(fact);
+        localData.profile.memories = localData.profile.memories.slice(-50);
+      }
+      await saveLocalData();
+      return {
+        answer: "Theek hai, maine yeh baat is computer par save kar li.",
+        agents: [],
+        memorySaved: true,
+        profile: localData.profile,
+      };
+    }
+  }
   const mode = modePrompts[body.mode] ? body.mode : "general";
-  const system = `Respond in the same language as the user's latest message unless they ask otherwise.\n${modePrompts[mode]}`;
+  const system = `Respond in the same language as the user's latest message unless they ask otherwise.\n${modePrompts[mode]}${profileInstructions()}`;
 
   if (mode === "research" && providerId === "gemini") {
     const result = await callGemini(system, messages, [{ type: "google_search" }]);
@@ -507,7 +742,7 @@ async function generateMedia(body) {
 
   const model =
     type === "image" ? "gemini-nano-banana-3" : "gemini-omni-1.2-flash";
-  const requestBody = { model, input: prompt.trim() };
+  const requestBody = { model, input: prompt.trim(), store: false };
   if (type === "video") {
     const aspectRatio = ["16:9", "9:16"].includes(body.aspectRatio)
       ? body.aspectRatio
@@ -515,12 +750,10 @@ async function generateMedia(body) {
     requestBody.response_format = { type: "video", aspect_ratio: aspectRatio };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 300_000);
   let response;
   let result;
   try {
-    response = await fetch(
+    ({ response, result } = await fetchJsonWithTimeout(
       "https://generativelanguage.googleapis.com/v1beta/interactions",
       {
         method: "POST",
@@ -530,18 +763,15 @@ async function generateMedia(body) {
           "Api-Revision": "2026-05-20",
         },
         body: JSON.stringify(requestBody),
-        signal: controller.signal,
       },
-    );
-    result = await response.json();
+      300_000,
+    ));
   } catch (error) {
     const message =
-      error.name === "AbortError"
-        ? "Media generation timed out. Try a shorter prompt or try again later."
+      error.status
+        ? error.message
         : "Could not connect to Gemini. Check the server's network connection.";
-    throw Object.assign(new Error(message), { status: 502 });
-  } finally {
-    clearTimeout(timeout);
+    throw Object.assign(new Error(message), { status: error.status || 502 });
   }
 
   if (!response.ok) {
@@ -650,6 +880,112 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/api/config" && request.method === "GET") {
       return jsonResponse(response, 200, { providers: providerList() });
     }
+    if (url.pathname === "/api/state" && request.method === "GET") {
+      return jsonResponse(response, 200, {
+        profile: localData.profile,
+        conversations: localData.conversations
+          .slice()
+          .sort((left, right) =>
+            String(right.updatedAt || "").localeCompare(
+              String(left.updatedAt || ""),
+            ),
+          )
+          .map(conversationSummary),
+      });
+    }
+    if (url.pathname === "/api/profile" && request.method === "PUT") {
+      const body = await readJson(request);
+      if (body.name !== undefined) {
+        if (body.name !== "" && !validDisplayName(body.name)) {
+          return jsonResponse(response, 400, {
+            error: "Name must be 2–80 characters.",
+          });
+        }
+        localData.profile.name = body.name.trim();
+      }
+      if (body.memories !== undefined) {
+        if (
+          !Array.isArray(body.memories) ||
+          body.memories.length > 50 ||
+          body.memories.some(
+            (memory) =>
+              typeof memory !== "string" ||
+              !memory.trim() ||
+              memory.length > 500,
+          )
+        ) {
+          return jsonResponse(response, 400, {
+            error: "Provide up to 50 non-empty saved notes of at most 500 characters.",
+          });
+        }
+        localData.profile.memories = [
+          ...new Set(body.memories.map((memory) => memory.trim())),
+        ].slice(-50);
+      }
+      await saveLocalData();
+      return jsonResponse(response, 200, { profile: localData.profile });
+    }
+    if (url.pathname === "/api/conversations" && request.method === "POST") {
+      const body = await readJson(request);
+      const conversation = {
+        id: randomUUID(),
+        title:
+          typeof body.title === "string" && body.title.trim()
+            ? body.title.trim().slice(0, 80)
+            : "New conversation",
+        provider: providers[body.provider] ? body.provider : "openai",
+        mode: modePrompts[body.mode] ? body.mode : "general",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        messages: [],
+      };
+      localData.conversations.push(conversation);
+      localData.conversations = localData.conversations.slice(-100);
+      await saveLocalData();
+      return jsonResponse(response, 201, { conversation });
+    }
+    const conversationMatch = /^\/api\/conversations\/([0-9a-f-]{36})$/i.exec(
+      url.pathname,
+    );
+    if (conversationMatch) {
+      const conversationIndex = localData.conversations.findIndex(
+        (item) => item.id === conversationMatch[1],
+      );
+      if (conversationIndex < 0) {
+        return jsonResponse(response, 404, { error: "Chat not found." });
+      }
+      const conversation = localData.conversations[conversationIndex];
+      if (request.method === "GET") {
+        return jsonResponse(response, 200, { conversation });
+      }
+      if (request.method === "PUT") {
+        const body = await readJson(request);
+        conversation.messages = safeStoredMessages(body.messages);
+        conversation.provider = providers[body.provider]
+          ? body.provider
+          : conversation.provider;
+        conversation.mode = modePrompts[body.mode] ? body.mode : conversation.mode;
+        const firstUserMessage = conversation.messages.find(
+          (message) => message.role === "user",
+        );
+        const title =
+          typeof body.title === "string" && body.title.trim()
+            ? body.title
+            : firstUserMessage?.content || conversation.title;
+        conversation.title = title.trim().slice(0, 80) || "New conversation";
+        conversation.updatedAt = new Date().toISOString();
+        await saveLocalData();
+        return jsonResponse(response, 200, {
+          conversation: conversationSummary(conversation),
+        });
+      }
+      if (request.method === "DELETE") {
+        localData.conversations.splice(conversationIndex, 1);
+        await saveLocalData();
+        return jsonResponse(response, 200, { deleted: true });
+      }
+      return jsonResponse(response, 405, { error: "Method not allowed." });
+    }
     if (url.pathname === "/api/settings" && request.method === "POST") {
       const body = await readJson(request);
       const provider = providers[body.provider];
@@ -710,6 +1046,7 @@ const server = createServer(async (request, response) => {
     const content = await readFile(filePath);
     response.writeHead(200, {
       "Content-Type": mimeTypes[extname(filePath)] || "application/octet-stream",
+      "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
     });

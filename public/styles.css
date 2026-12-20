@@ -27,10 +27,29 @@ button { color: inherit; }
 .nav-item.active { color: #e8e3f7; background: #24212e; }
 .nav-icon { width: 16px; color: #aaa0c4; text-align: center; }
 .nav-arrow { margin-left: auto; font-size: 12px; color: #777987; }
+.history-section { display: flex; flex: 1; min-height: 80px; flex-direction: column; margin-top: 29px; overflow: hidden; }
+.history-heading { display: flex; align-items: center; justify-content: space-between; padding-right: 10px; }
+.history-heading .side-label { margin-bottom: 10px; }
+.history-heading > span { margin-top: -9px; color: #6e707c; font-size: 9px; }
+.history-list { overflow-y: auto; padding: 0 2px 6px; }
+.history-empty { padding: 7px 10px; color: #747681; font-size: 10px; line-height: 1.6; }
+.history-row { display: flex; align-items: center; gap: 3px; margin: 2px 0; border-radius: 6px; }
+.history-row.active { background: #22212a; }
+.history-open { flex: 1; min-width: 0; overflow: hidden; padding: 8px; color: #a4a5b1; background: transparent; border: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; font-size: 11px; }
+.history-row.active .history-open { color: #e5e0ef; }
+.history-delete { width: 25px; height: 25px; flex: 0 0 25px; margin-right: 4px; color: #777987; background: transparent; border: 0; border-radius: 5px; opacity: 0; cursor: pointer; }
+.history-row:hover .history-delete, .history-delete:focus-visible { opacity: 1; }
+.history-delete:hover { color: #ff9a9a; background: #3a252a; }
 .sidebar-bottom { margin-top: auto; }
-.local-note { display: flex; gap: 10px; align-items: flex-start; margin: 12px 6px 21px; padding: 12px 11px; background: #191b20; border: 1px solid #292b31; border-radius: 8px; font-size: 12px; line-height: 1.55; }
+.local-note { display: flex; gap: 10px; align-items: center; margin: 12px 6px 8px; padding: 11px; background: #191b20; border: 1px solid #292b31; border-radius: 8px; font-size: 12px; line-height: 1.55; }
+.profile-button { width: calc(100% - 12px); color: inherit; text-align: left; cursor: pointer; }
+.profile-button b, .profile-button small { display: block; max-width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-button b { font-size: 11px; font-weight: 600; }
 .status-dot { display: inline-block; flex: 0 0 auto; width: 7px; height: 7px; margin-top: 5px; background: #77d7a3; border-radius: 99px; box-shadow: 0 0 9px #77d7a366; }
 .local-note small { color: #80828c; font-size: 10px; }
+.profile-edit { margin-left: auto; color: #a99bd0; font-size: 10px; }
+.local-data-note { margin: 0 10px 12px; color: #72747f; font-size: 9px; line-height: 1.5; }
+.local-data-note code { color: #9c9daa; font-size: 9px; }
 .version { margin: 0 10px; color: #5f616e; font-size: 9px; letter-spacing: 1.2px; font-weight: 700; }
 .version span { color: #a88df7; }
 .main { flex: 1; min-width: 0; position: relative; }
