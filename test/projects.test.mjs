@@ -73,13 +73,23 @@ test("projects validate and persist context, conversation links, and key-free ex
     }
     if (request.url === "/v1beta/interactions") {
       capturedGeminiRequest = JSON.parse(body);
+      const answer = capturedGeminiRequest.system_instruction?.includes("builder. Create")
+        ? JSON.stringify({
+            files: [
+              { path: "index.html", content: "<!doctype html><title>Generated</title>" },
+              { path: "styles.css", content: "body { color: #222; }" },
+              { path: "app.js", content: "console.log('ready');" },
+              { path: "README.md", content: "Open index.html to get started." },
+            ],
+          })
+        : "Mock Gemini response";
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(
         JSON.stringify({
           steps: [
             {
               type: "model_output",
-              content: [{ type: "text", text: "Mock video analysis" }],
+              content: [{ type: "text", text: answer }],
             },
           ],
         }),
@@ -257,6 +267,33 @@ test("projects validate and persist context, conversation links, and key-free ex
     }),
   });
   assert.equal(geminiSettingsResponse.status, 200);
+  const geminiChatResponse = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "gemini",
+      messages: [{ role: "user", content: "Hello Gemini." }],
+    }),
+  });
+  assert.equal(geminiChatResponse.status, 200);
+  assert.equal((await geminiChatResponse.json()).answer, "Mock Gemini response");
+  assert.equal(capturedGeminiRequest.generation_config.max_output_tokens, 1600);
+  assert.equal("max_output_tokens" in capturedGeminiRequest, false);
+
+  const geminiBuildResponse = await fetch(`${baseUrl}/api/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "gemini",
+      type: "website",
+      prompt: "Build a restaurant website.",
+    }),
+  });
+  assert.equal(geminiBuildResponse.status, 200, await geminiBuildResponse.clone().text());
+  const geminiBuild = await geminiBuildResponse.json();
+  assert.ok(geminiBuild.files.includes("index.html"));
+  assert.equal(capturedGeminiRequest.generation_config.max_output_tokens, 6000);
+  assert.equal("max_output_tokens" in capturedGeminiRequest, false);
 
   const rejectedVideoUrl = await fetch(`${baseUrl}/api/video-analysis`, {
     method: "POST",
@@ -296,8 +333,10 @@ test("projects validate and persist context, conversation links, and key-free ex
     }),
   });
   assert.equal(youtubeAnalysis.status, 200);
-  assert.equal((await youtubeAnalysis.json()).answer, "Mock video analysis");
+  assert.equal((await youtubeAnalysis.json()).answer, "Mock Gemini response");
   assert.equal(capturedGeminiRequest.store, false);
+  assert.equal(capturedGeminiRequest.generation_config.max_output_tokens, 2500);
+  assert.equal("max_output_tokens" in capturedGeminiRequest, false);
   assert.equal(
     capturedGeminiRequest.input[1].uri,
     "https://www.youtube.com/watch?v=abcdef12345",
@@ -315,7 +354,7 @@ test("projects validate and persist context, conversation links, and key-free ex
     }),
   });
   assert.equal(uploadedAnalysis.status, 200);
-  assert.equal((await uploadedAnalysis.json()).answer, "Mock video analysis");
+  assert.equal((await uploadedAnalysis.json()).answer, "Mock Gemini response");
   assert.equal(capturedGeminiRequest.input[1].mime_type, "video/mp4");
   assert.equal(
     capturedGeminiRequest.input[1].data,
