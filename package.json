@@ -1,0 +1,9 @@
+{
+  "name": "zehn-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local-first multi-provider AI assistant with specialist agents and Gemini media generation.",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

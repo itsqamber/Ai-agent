@@ -1,0 +1,728 @@
+import { createServer } from "node:http";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { extname, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL(".", import.meta.url));
+const publicRoot = resolve(root, "public");
+const generatedRoot = resolve(root, "generated");
+const localSettingsPath = resolve(root, ".local-settings.json");
+const port = Number(process.env.PORT || 3000);
+
+const providers = {
+  openai: {
+    name: "ChatGPT / OpenAI",
+    model: "gpt-6.1-terra",
+    keyRequired: true,
+    env: "OPENAI_API_KEY",
+  },
+  anthropic: {
+    name: "Claude",
+    model: "claude-sonnet-4-20250514",
+    keyRequired: true,
+    env: "ANTHROPIC_API_KEY",
+  },
+  xai: {
+    name: "Grok",
+    model: "grok-3-mini",
+    keyRequired: true,
+    env: "XAI_API_KEY",
+  },
+  gemini: {
+    name: "Gemini",
+    model: "gemini-helium",
+    keyRequired: true,
+    env: "GEMINI_API_KEY",
+  },
+  ollama: {
+    name: "Local (Ollama)",
+    model: "llama3.2",
+    keyRequired: false,
+    env: null,
+  },
+};
+
+const settings = Object.fromEntries(
+  Object.entries(providers).map(([id, provider]) => [
+    id,
+    {
+      key: provider.env ? process.env[provider.env] || "" : "",
+      model: process.env[`${id.toUpperCase()}_MODEL`] || provider.model,
+      baseUrl:
+        id === "ollama"
+          ? process.env.OLLAMA_BASE_URL || "http://localhost:11434"
+          : "",
+    },
+  ]),
+);
+
+async function loadLocalSettings() {
+  let saved;
+  try {
+    saved = JSON.parse(await readFile(localSettingsPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw new Error(`Could not read local settings: ${error.message}`);
+  }
+
+  for (const [id, provider] of Object.entries(providers)) {
+    const stored = saved[id];
+    if (!stored || typeof stored !== "object") continue;
+    if (
+      provider.env &&
+      !process.env[provider.env] &&
+      typeof stored.key === "string" &&
+      stored.key.length <= 500
+    ) {
+      settings[id].key = stored.key;
+    }
+    const modelEnv = `${id.toUpperCase()}_MODEL`;
+    if (
+      !process.env[modelEnv] &&
+      typeof stored.model === "string" &&
+      stored.model.trim() &&
+      stored.model.length <= 120
+    ) {
+      settings[id].model = stored.model;
+    }
+    if (
+      id === "ollama" &&
+      !process.env.OLLAMA_BASE_URL &&
+      typeof stored.baseUrl === "string"
+    ) {
+      const baseUrl = new URL(stored.baseUrl);
+      if (!["http:", "https:"].includes(baseUrl.protocol)) {
+        throw new Error("Saved Ollama URL must use HTTP or HTTPS.");
+      }
+      settings[id].baseUrl = baseUrl.toString().replace(/\/+$/, "");
+    }
+  }
+}
+
+async function saveLocalSettings() {
+  const saved = Object.fromEntries(
+    Object.entries(settings).map(([id, config]) => [
+      id,
+      { key: config.key, model: config.model, baseUrl: config.baseUrl },
+    ]),
+  );
+  await writeFile(localSettingsPath, JSON.stringify(saved, null, 2), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+}
+
+await loadLocalSettings();
+
+const modePrompts = {
+  general:
+    "You are a clear, thoughtful general-purpose assistant. Answer in the language the user uses. Be accurate, distinguish facts from uncertainty, and never invent sources.",
+  coding:
+    "You are a senior software engineering assistant. Give correct, secure, maintainable code; explain assumptions and edge cases. If asked to modify a project, inspect its existing patterns first. Do not claim code was run unless it was.",
+  research:
+    "You are a careful research assistant. Separate established facts, interpretation, and uncertainty. Never fabricate citations or imply you browsed the web unless Google Search grounding was actually used.",
+  business:
+    "You are a pragmatic business strategist. Give actionable options, assumptions, trade-offs, and measurable next steps. Avoid presenting legal, financial, or market claims as verified without evidence.",
+  personal:
+    "You are a considerate personal assistant. Be practical, respectful, and concise. Help organize plans, writing, learning, and everyday decisions without pretending to take actions outside this chat.",
+};
+
+const agentRoles = [
+  {
+    name: "Planner",
+    instruction:
+      "Identify the user's actual goal, important constraints, and a sound approach. Return a short plan and note any uncertainty.",
+  },
+  {
+    name: "Specialist",
+    instruction:
+      "Solve the task from the perspective of the selected mode. Focus on concrete, technically or practically correct details.",
+  },
+  {
+    name: "Reviewer",
+    instruction:
+      "Independently check the likely answer for mistakes, missing edge cases, unsupported claims, and safety concerns. Suggest corrections.",
+  },
+];
+
+function jsonResponse(response, status, value) {
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  response.end(JSON.stringify(value));
+}
+
+async function readJson(request) {
+  let body = "";
+  for await (const chunk of request) {
+    body += chunk;
+    if (body.length > 1_000_000) {
+      throw Object.assign(new Error("Request is too large."), { status: 413 });
+    }
+  }
+  try {
+    return JSON.parse(body || "{}");
+  } catch {
+    throw Object.assign(new Error("Request body must be valid JSON."), {
+      status: 400,
+    });
+  }
+}
+
+function providerList() {
+  return Object.entries(providers).map(([id, provider]) => ({
+    id,
+    name: provider.name,
+    model: settings[id].model,
+    configured: !provider.keyRequired || Boolean(settings[id].key),
+    keyRequired: provider.keyRequired,
+    baseUrl: id === "ollama" ? settings[id].baseUrl : undefined,
+  }));
+}
+
+function normalizedMessages(messages) {
+  if (!Array.isArray(messages) || messages.length === 0 || messages.length > 40) {
+    throw Object.assign(
+      new Error("Provide between 1 and 40 conversation messages."),
+      { status: 400 },
+    );
+  }
+  return messages.map((message) => {
+    if (
+      !message ||
+      !["user", "assistant"].includes(message.role) ||
+      typeof message.content !== "string" ||
+      message.content.length > 20_000
+    ) {
+      throw Object.assign(new Error("A conversation message is invalid."), {
+        status: 400,
+      });
+    }
+    return { role: message.role, content: message.content };
+  });
+}
+
+async function fetchWithTimeout(url, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90_000);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function interactionInput(messages) {
+  return messages
+    .map(
+      (message) =>
+        `${message.role === "assistant" ? "Assistant" : "User"}: ${message.content}`,
+    )
+    .join("\n\n");
+}
+
+async function callGemini(system, messages, tools = []) {
+  const config = settings.gemini;
+  if (!config.key) {
+    throw Object.assign(new Error("Add a Gemini API key in Models & keys first."), {
+      status: 400,
+    });
+  }
+  const body = {
+    model: config.model,
+    system_instruction: system,
+    input: interactionInput(messages),
+    store: false,
+  };
+  if (tools.length) body.tools = tools;
+
+  let response;
+  let result;
+  try {
+    response = await fetchWithTimeout(
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": config.key,
+          "Api-Revision": "2026-05-20",
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    result = await response.json();
+  } catch (error) {
+    const message =
+      error.name === "AbortError"
+        ? "Gemini request timed out."
+        : "Could not connect to Gemini. Check the server's network connection.";
+    throw Object.assign(new Error(message), { status: 502 });
+  }
+  if (!response.ok) {
+    const detail =
+      result.error?.message ||
+      result.message ||
+      `Gemini returned HTTP ${response.status}.`;
+    throw Object.assign(new Error(detail), { status: 502 });
+  }
+
+  const textBlocks = (result.steps || [])
+    .filter((step) => step.type === "model_output")
+    .flatMap((step) => step.content || [])
+    .filter((part) => part.type === "text" && typeof part.text === "string");
+  const text = textBlocks.map((part) => part.text).join("\n").trim();
+  if (!text) {
+    throw Object.assign(new Error("Gemini did not return a text answer."), {
+      status: 502,
+    });
+  }
+  const sources = textBlocks
+    .flatMap((part) => part.annotations || [])
+    .filter(
+      (annotation) =>
+        annotation.type === "url_citation" &&
+        typeof annotation.url === "string" &&
+        typeof annotation.title === "string",
+    )
+    .filter((annotation) => {
+      try {
+        return ["https:", "http:"].includes(new URL(annotation.url).protocol);
+      } catch {
+        return false;
+      }
+    })
+    .map(({ title, url }) => ({ title, url }));
+
+  return {
+    text,
+    sources: [...new Map(sources.map((source) => [source.url, source])).values()],
+  };
+}
+
+async function callProvider(providerId, system, messages) {
+  const provider = providers[providerId];
+  if (!provider) {
+    throw Object.assign(new Error("Choose a supported AI provider."), {
+      status: 400,
+    });
+  }
+  const config = settings[providerId];
+  if (provider.keyRequired && !config.key) {
+    throw Object.assign(
+      new Error(`Add an API key for ${provider.name} in Settings first.`),
+      { status: 400 },
+    );
+  }
+  if (providerId === "gemini") {
+    return (await callGemini(system, messages)).text;
+  }
+
+  const headers = { "Content-Type": "application/json" };
+  let url;
+  let body;
+  if (providerId === "anthropic") {
+    url = "https://api.anthropic.com/v1/messages";
+    headers["x-api-key"] = config.key;
+    headers["anthropic-version"] = "2023-06-01";
+    body = {
+      model: config.model,
+      max_tokens: 1600,
+      system,
+      messages,
+    };
+  } else if (providerId === "ollama") {
+    url = `${config.baseUrl.replace(/\/+$/, "")}/api/chat`;
+    body = {
+      model: config.model,
+      stream: false,
+      messages: [{ role: "system", content: system }, ...messages],
+      options: { num_predict: 1600 },
+    };
+  } else if (providerId === "openai") {
+    url = "https://api.openai.com/v1/responses";
+    headers.Authorization = `Bearer ${config.key}`;
+    body = {
+      model: config.model,
+      input: [
+        { role: "developer", content: system },
+        ...messages,
+      ],
+      max_output_tokens: 1600,
+    };
+  } else {
+    url = "https://api.x.ai/v1/chat/completions";
+    headers.Authorization = `Bearer ${config.key}`;
+    body = {
+      model: config.model,
+      messages: [{ role: "system", content: system }, ...messages],
+      max_tokens: 1600,
+      temperature: 0.7,
+    };
+  }
+
+  let response;
+  try {
+    response = await fetchWithTimeout(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    const message =
+      error.name === "AbortError"
+        ? "The provider request timed out."
+        : `Could not connect to ${provider.name}. Check the server's network and provider URL.`;
+    throw Object.assign(new Error(message), { status: 502 });
+  }
+
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw Object.assign(
+      new Error(`${provider.name} returned an unreadable response.`),
+      { status: 502 },
+    );
+  }
+  if (!response.ok) {
+    const detail =
+      result.error?.message ||
+      result.message ||
+      `${provider.name} returned HTTP ${response.status}.`;
+    throw Object.assign(new Error(detail), { status: 502 });
+  }
+
+  const text =
+    providerId === "anthropic"
+      ? result.content
+          ?.filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n")
+      : providerId === "ollama"
+        ? result.message?.content
+        : providerId === "openai"
+          ? result.output
+              ?.filter((item) => item.type === "message")
+              .flatMap((item) => item.content || [])
+              .filter((part) => part.type === "output_text")
+              .map((part) => part.text)
+              .join("\n")
+          : result.choices?.[0]?.message?.content;
+  if (typeof text !== "string" || !text.trim()) {
+    throw Object.assign(
+      new Error(`${provider.name} did not return a text answer.`),
+      { status: 502 },
+    );
+  }
+  return text.trim();
+}
+
+async function chat(body) {
+  const messages = normalizedMessages(body.messages);
+  const providerId = body.provider;
+  if (!providers[providerId]) {
+    throw Object.assign(new Error("Choose a supported AI provider."), {
+      status: 400,
+    });
+  }
+  const mode = modePrompts[body.mode] ? body.mode : "general";
+  const system = `Respond in the same language as the user's latest message unless they ask otherwise.\n${modePrompts[mode]}`;
+
+  if (mode === "research" && providerId === "gemini") {
+    const result = await callGemini(system, messages, [{ type: "google_search" }]);
+    return { answer: result.text, agents: [], sources: result.sources };
+  }
+
+  if (body.multiAgent !== true) {
+    return {
+      answer: await callProvider(providerId, system, messages),
+      agents: [],
+    };
+  }
+
+  const tasks = agentRoles.map(async (agent) => ({
+    name: agent.name,
+    answer: await callProvider(
+      providerId,
+      `${system}\n\n${agent.instruction}\nReturn your contribution only; do not claim other agents have verified it.`,
+      messages,
+    ),
+  }));
+  const settled = await Promise.allSettled(tasks);
+  const contributions = settled
+    .filter((result) => result.status === "fulfilled")
+    .map((result) => result.value);
+  const failures = settled
+    .filter((result) => result.status === "rejected")
+    .map((result) => result.reason.message);
+
+  if (contributions.length === 0) {
+    throw Object.assign(
+      new Error(`All specialist agents failed. ${failures.join(" ")}`),
+      { status: 502 },
+    );
+  }
+
+  const synthesisMessages = [
+    ...messages,
+    {
+      role: "user",
+      content: `Produce one clear, useful answer to my original request. Combine these independent contributions, resolve disagreements cautiously, and do not claim that uncertain points are verified.\n\n${contributions.map((item) => `### ${item.name}\n${item.answer}`).join("\n\n")}`,
+    },
+  ];
+  const answer = await callProvider(
+    providerId,
+    `${system}\nYou are the lead who synthesizes specialist contributions. Answer the user's original request directly, avoid repeating the analysis process, and clearly state important uncertainty.`,
+    synthesisMessages,
+  );
+  return {
+    answer,
+    agents: contributions.map(({ name }) => name),
+    warnings: failures.length ? failures : [],
+  };
+}
+
+async function generateMedia(body) {
+  const { type, prompt } = body;
+  if (!["image", "video"].includes(type)) {
+    throw Object.assign(new Error("Choose image or video generation."), {
+      status: 400,
+    });
+  }
+  if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 5000) {
+    throw Object.assign(
+      new Error("Enter a prompt of up to 5,000 characters."),
+      { status: 400 },
+    );
+  }
+  if (!settings.gemini.key) {
+    throw Object.assign(
+      new Error("Add a Gemini API key in Models & keys to generate media."),
+      { status: 400 },
+    );
+  }
+
+  const model =
+    type === "image" ? "gemini-nano-banana-3" : "gemini-omni-1.2-flash";
+  const requestBody = { model, input: prompt.trim() };
+  if (type === "video") {
+    const aspectRatio = ["16:9", "9:16"].includes(body.aspectRatio)
+      ? body.aspectRatio
+      : "16:9";
+    requestBody.response_format = { type: "video", aspect_ratio: aspectRatio };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 300_000);
+  let response;
+  let result;
+  try {
+    response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": settings.gemini.key,
+          "Api-Revision": "2026-05-20",
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      },
+    );
+    result = await response.json();
+  } catch (error) {
+    const message =
+      error.name === "AbortError"
+        ? "Media generation timed out. Try a shorter prompt or try again later."
+        : "Could not connect to Gemini. Check the server's network connection.";
+    throw Object.assign(new Error(message), { status: 502 });
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (!response.ok) {
+    const detail =
+      result.error?.message ||
+      result.message ||
+      `Gemini returned HTTP ${response.status}.`;
+    throw Object.assign(new Error(detail), { status: 502 });
+  }
+
+  const outputParts = (result.steps || [])
+    .filter((step) => step.type === "model_output")
+    .flatMap((step) => step.content || []);
+  const output = outputParts.find((part) => {
+    const mimeType = part.mime_type || "";
+    return (
+      typeof part.data === "string" &&
+      (type === "image"
+        ? part.type === "image" || mimeType.startsWith("image/")
+        : part.type === "video" || mimeType.startsWith("video/"))
+    );
+  });
+  if (!output) {
+    throw Object.assign(
+      new Error("Gemini did not return a generated media file."),
+      { status: 502 },
+    );
+  }
+
+  const mimeType =
+    output.mime_type || (type === "image" ? "image/png" : "video/mp4");
+  const extensionByMime = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "video/mp4": "mp4",
+  };
+  const extension = extensionByMime[mimeType];
+  if (!extension) {
+    throw Object.assign(
+      new Error(`Gemini returned an unsupported media type: ${mimeType}.`),
+      { status: 502 },
+    );
+  }
+
+  const bytes = Buffer.from(output.data, "base64");
+  if (bytes.length === 0 || bytes.length > 100 * 1024 * 1024) {
+    throw Object.assign(
+      new Error("Generated file is empty or exceeds the 100 MB limit."),
+      { status: 502 },
+    );
+  }
+  const filename = `${randomUUID()}.${extension}`;
+  await mkdir(generatedRoot, { recursive: true });
+  await writeFile(resolve(generatedRoot, filename), bytes, { flag: "wx" });
+  return {
+    type,
+    model,
+    url: `/generated/${filename}`,
+    mimeType,
+  };
+}
+
+const mimeTypes = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".jpg": "image/jpeg",
+  ".mp4": "video/mp4",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+};
+
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+  try {
+    if (url.pathname === "/generated" || url.pathname.startsWith("/generated/")) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return jsonResponse(response, 405, { error: "Method not allowed." });
+      }
+      const match = /^\/generated\/([0-9a-f-]+\.(?:jpg|mp4|png|webp))$/i.exec(
+        url.pathname,
+      );
+      if (!match) {
+        return jsonResponse(response, 404, { error: "Generated file not found." });
+      }
+      const filePath = resolve(generatedRoot, match[1]);
+      let content;
+      try {
+        content = await readFile(filePath);
+      } catch (error) {
+        if (error.code === "ENOENT") {
+          return jsonResponse(response, 404, { error: "Generated file not found." });
+        }
+        throw error;
+      }
+      response.writeHead(200, {
+        "Content-Type": mimeTypes[extname(filePath)],
+        "Content-Length": content.length,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      return response.end(request.method === "HEAD" ? undefined : content);
+    }
+    if (url.pathname === "/api/config" && request.method === "GET") {
+      return jsonResponse(response, 200, { providers: providerList() });
+    }
+    if (url.pathname === "/api/settings" && request.method === "POST") {
+      const body = await readJson(request);
+      const provider = providers[body.provider];
+      if (!provider) {
+        return jsonResponse(response, 400, { error: "Unknown provider." });
+      }
+      const config = settings[body.provider];
+      if (body.clearKey === true) config.key = "";
+      if (typeof body.key === "string" && body.key.trim()) {
+        if (body.key.length > 500) {
+          return jsonResponse(response, 400, { error: "API key is too long." });
+        }
+        config.key = body.key.trim();
+      }
+      if (typeof body.model === "string" && body.model.trim()) {
+        config.model = body.model.trim().slice(0, 120);
+      }
+      if (
+        body.provider === "ollama" &&
+        typeof body.baseUrl === "string" &&
+        body.baseUrl.trim()
+      ) {
+        try {
+          const parsed = new URL(body.baseUrl.trim());
+          if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
+          config.baseUrl = parsed.toString().replace(/\/+$/, "");
+        } catch {
+          return jsonResponse(response, 400, {
+            error: "Ollama URL must be a valid HTTP or HTTPS URL.",
+          });
+        }
+      }
+      await saveLocalSettings();
+      return jsonResponse(response, 200, { providers: providerList() });
+    }
+    if (url.pathname === "/api/chat" && request.method === "POST") {
+      const body = await readJson(request);
+      const result = await chat(body);
+      return jsonResponse(response, 200, result);
+    }
+    if (url.pathname === "/api/media" && request.method === "POST") {
+      const body = await readJson(request);
+      const result = await generateMedia(body);
+      return jsonResponse(response, 200, result);
+    }
+    if (url.pathname.startsWith("/api/")) {
+      return jsonResponse(response, 404, { error: "API route not found." });
+    }
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return jsonResponse(response, 405, { error: "Method not allowed." });
+    }
+
+    const pathname = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+    const filePath = resolve(publicRoot, `.${pathname}`);
+    if (!filePath.startsWith(`${publicRoot}${sep}`)) {
+      return jsonResponse(response, 403, { error: "Forbidden." });
+    }
+    const content = await readFile(filePath);
+    response.writeHead(200, {
+      "Content-Type": mimeTypes[extname(filePath)] || "application/octet-stream",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    });
+    response.end(request.method === "HEAD" ? undefined : content);
+  } catch (error) {
+    const status = Number.isInteger(error.status) ? error.status : 500;
+    if (status >= 500) console.error(error);
+    jsonResponse(response, status, {
+      error: error.message || "An unexpected server error occurred.",
+    });
+  }
+});
+
+server.listen(port, "127.0.0.1", () => {
+  console.log(`Zehn AI running at http://127.0.0.1:${port}`);
+});
