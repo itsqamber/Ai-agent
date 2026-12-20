@@ -10,7 +10,7 @@
   </head>
   <body>
     <div class="app-shell">
-      <aside class="sidebar">
+      <aside class="sidebar" id="app-sidebar">
         <a class="brand" href="/" aria-label="Zehn AI home">
           <span class="brand-mark">Z</span>
           <span>zehn<span class="brand-light">.ai</span></span>
@@ -37,10 +37,18 @@
           <p class="version">ZEHN AI <span>·</span> LOCAL</p>
         </div>
       </aside>
+      <button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close conversation history" hidden></button>
 
       <main class="main">
         <header class="topbar">
-          <div class="mobile-brand"><span class="brand-mark">Z</span> zehn<span class="brand-light">.ai</span></div>
+          <div class="mobile-brand">
+            <button class="icon-button mobile-history-toggle" id="mobile-history-toggle" type="button" aria-label="Open conversation history" aria-expanded="false" aria-controls="app-sidebar">
+              <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none">
+                <path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <span class="brand-mark">Z</span> zehn<span class="brand-light">.ai</span>
+          </div>
           <div class="topbar-right">
             <label class="mobile-project-wrap"><span class="sr-only">Active project</span><select id="mobile-project-select" aria-label="Active project"><option value="">No project</option></select></label>
             <button class="icon-button mobile-create-project" id="mobile-create-project" aria-label="Create or manage projects">＋</button>
@@ -51,18 +59,18 @@
 
         <section class="workspace" id="workspace">
           <div class="welcome" id="welcome">
-            <div class="eyebrow"><span class="spark">✳</span> YOUR AI WORKSPACE</div>
-            <h1>Big ideas need<br><span>more than one mind.</span></h1>
-            <p class="welcome-copy">Chat, build, research, and plan with your choice of AI —<br class="desktop-break"> or bring a team of specialist agents into the conversation.</p>
+            <div class="eyebrow"><span class="spark">✳</span> ZEHN AI WORKSPACE</div>
+            <h1>What would you<br><span>like to work on?</span></h1>
+            <p class="welcome-copy">Ask a question, plan an idea, or build a website. Choose a task below to get started.</p>
             <div class="suggestions">
               <button class="suggestion" data-prompt="Help me plan and launch a small online business in 30 days.">
-                <span class="suggestion-icon purple">↗</span><span><b>Build a business</b><small>Turn an idea into a practical plan</small></span><span class="suggestion-arrow">→</span>
+                <span class="suggestion-icon purple">↗</span><span><b>Plan a business</b><small>Turn an idea into practical next steps</small></span><span class="suggestion-arrow">→</span>
               </button>
               <button class="suggestion" data-prompt="Help me understand a complex topic by explaining it simply, then give me a learning plan.">
-                <span class="suggestion-icon blue">⌘</span><span><b>Learn something new</b><small>Research, explain, and go deeper</small></span><span class="suggestion-arrow">→</span>
+                <span class="suggestion-icon blue">⌕</span><span><b>Understand a topic</b><small>Get a clear explanation and sources</small></span><span class="suggestion-arrow">→</span>
               </button>
-              <button class="suggestion" data-prompt="Help me design a clean, reliable web app. Start by asking the key questions you need answered.">
-                <span class="suggestion-icon green">&lt;/&gt;</span><span><b>Make something</b><small>Code, debug, and create together</small></span><span class="suggestion-arrow">→</span>
+              <button class="suggestion" data-mode="build-website" data-prompt="Build a modern, responsive restaurant website with a menu, opening hours, location, and contact details.">
+                <span class="suggestion-icon green">▤</span><span><b>Build a website</b><small>Generate a downloadable project</small></span><span class="suggestion-arrow">→</span>
               </button>
             </div>
           </div>
@@ -171,7 +179,7 @@
       <div class="settings-content">
         <div class="eyebrow"><span class="spark">✳</span> YOUR MODELS</div>
         <h2>Connect your AI.</h2>
-        <p class="settings-intro">Provider keys are saved in a local, Git-ignored settings file so they survive restarts. Do not share that file. Local mode uses Ollama on your machine.</p>
+        <p class="settings-intro">Provider keys are saved in a local, Git-ignored settings file so they survive restarts. A saved key does not verify internet access, model permissions, or billing. Do not share that file. Local mode requires Ollama to be installed and running on your machine.</p>
         <label class="field-label" for="settings-provider">Provider</label>
         <select id="settings-provider" class="field"></select>
         <div id="key-field">

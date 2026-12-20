@@ -2,6 +2,9 @@ const $ = (selector) => document.querySelector(selector);
 const promptInput = $("#prompt");
 const messagesEl = $("#messages");
 const welcomeEl = $("#welcome");
+const appShell = $(".app-shell");
+const mobileHistoryToggle = $("#mobile-history-toggle");
+const sidebarBackdrop = $("#sidebar-backdrop");
 const providerSelect = $("#provider");
 const providerPicker = $("#provider-picker");
 const providerPickerTrigger = $("#provider-trigger");
@@ -26,6 +29,19 @@ let projectFiles = [];
 let videoAnalysisFile = null;
 let profile = { name: "", memories: [] };
 let busy = false;
+
+function setMobileSidebarOpen(open) {
+  const isMobile = window.matchMedia("(max-width: 720px)").matches;
+  const shouldOpen = open && isMobile;
+  appShell.classList.toggle("mobile-sidebar-open", shouldOpen);
+  mobileHistoryToggle.setAttribute("aria-expanded", String(shouldOpen));
+  sidebarBackdrop.hidden = !shouldOpen;
+  if (shouldOpen) {
+    $("#new-chat").focus();
+  } else if (isMobile && document.activeElement !== mobileHistoryToggle) {
+    mobileHistoryToggle.focus();
+  }
+}
 
 async function api(path, options = {}) {
   let response;
@@ -57,9 +73,13 @@ function refreshProviderOptions() {
     providerSelect.add(option.cloneNode(true));
     settingsProvider.add(option);
   });
-  if (providerConfigs.some((provider) => provider.id === current)) {
-    providerSelect.value = current;
-  }
+  const selected = providerConfigs.find((provider) => provider.id === current);
+  const configuredRemote = providerConfigs.find(
+    (provider) => provider.configured && provider.id !== "ollama",
+  );
+  const fallback = providerConfigs.find((provider) => provider.id === "openai") ||
+    providerConfigs[0];
+  providerSelect.value = selected?.id || configuredRemote?.id || fallback?.id || "";
   renderProviderPicker();
 }
 
@@ -88,16 +108,21 @@ function renderProviderPicker() {
     const name = document.createElement("strong");
     name.textContent = provider.name;
     const status = document.createElement("small");
-    status.textContent = provider.configured
-      ? provider.id === "ollama"
-        ? "Local model"
-        : "Ready to use"
-      : "API key needed";
+    status.textContent = provider.id === "ollama"
+      ? "Runs on your computer"
+      : provider.configured
+        ? "API key saved"
+        : "API key needed";
     copy.append(name, status);
 
     const state = document.createElement("span");
-    state.className = `provider-option-state${provider.configured ? "" : " needs-key"}`;
-    state.textContent = provider.configured ? "Ready" : "Add key";
+    const needsKey = provider.keyRequired && !provider.configured;
+    state.className = `provider-option-state${needsKey ? " needs-key" : ""}`;
+    state.textContent = provider.id === "ollama"
+      ? "Local"
+      : provider.configured
+        ? "Key saved"
+        : "Add key";
 
     const check = document.createElement("span");
     check.className = "provider-option-check";
@@ -112,8 +137,11 @@ function renderProviderPicker() {
     });
     providerOptionList.append(option);
   }
-  const readyCount = providerConfigs.filter((provider) => provider.configured).length;
-  $("#provider-ready-count").textContent = `${readyCount} of ${providerConfigs.length} ready`;
+  const savedKeyCount = providerConfigs.filter(
+    (provider) => provider.keyRequired && provider.configured,
+  ).length;
+  $("#provider-ready-count").textContent =
+    `${savedKeyCount} API key${savedKeyCount === 1 ? "" : "s"} saved`;
   syncProviderPicker();
 }
 
@@ -128,9 +156,11 @@ function syncProviderPicker() {
     ollama: "Local",
   }[provider.id] || provider.name;
   $("#provider-trigger-label").textContent = shortName;
-  $("#provider-trigger-status").textContent = provider.configured
-    ? "Ready"
-    : "Add key";
+  $("#provider-trigger-status").textContent = provider.id === "ollama"
+    ? "Local"
+    : provider.configured
+      ? "Key saved"
+      : "Add key";
   $("#provider-trigger-mark").textContent = {
     openai: "AI",
     anthropic: "A",
@@ -140,7 +170,13 @@ function syncProviderPicker() {
   }[provider.id] || "AI";
   providerPickerTrigger.setAttribute(
     "aria-label",
-    `${provider.name}, ${provider.configured ? "ready" : "API key required"}`,
+    `${provider.name}, ${
+      provider.id === "ollama"
+        ? "local provider; connection not checked"
+        : provider.configured
+          ? "API key saved; connection not checked"
+          : "API key required"
+    }`,
   );
   for (const option of providerOptionList.querySelectorAll(".provider-option")) {
     option.setAttribute(
@@ -997,6 +1033,9 @@ async function sendMessage(text = promptInput.value.trim()) {
     }
   } catch (error) {
     typing.remove();
+    promptInput.value = text;
+    promptInput.style.height = "auto";
+    promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
     appendMessage("assistant", `I couldn't complete that request: ${error.message}`);
   } finally {
     setBusy(false);
@@ -1109,6 +1148,9 @@ window.addEventListener("resize", () => {
   if (providerPickerTrigger.getAttribute("aria-expanded") === "true") {
     positionProviderMenu();
   }
+  if (!window.matchMedia("(max-width: 720px)").matches) {
+    setMobileSidebarOpen(false);
+  }
 });
 document.addEventListener("pointerdown", (event) => {
   if (
@@ -1212,8 +1254,23 @@ promptInput.addEventListener("input", () => {
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
 });
 $("#new-chat").addEventListener("click", () => {
+  setMobileSidebarOpen(false);
   resetConversation();
   promptInput.focus();
+});
+mobileHistoryToggle.addEventListener("click", () => {
+  setMobileSidebarOpen(mobileHistoryToggle.getAttribute("aria-expanded") !== "true");
+});
+sidebarBackdrop.addEventListener("click", () => setMobileSidebarOpen(false));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && mobileHistoryToggle.getAttribute("aria-expanded") === "true") {
+    setMobileSidebarOpen(false);
+  }
+});
+$("#history-list").addEventListener("click", (event) => {
+  if (event.target.closest(".history-open")) {
+    setMobileSidebarOpen(false);
+  }
 });
 $("#open-settings").addEventListener("click", () => openSettings());
 $("#settings-icon").addEventListener("click", () => openSettings());
@@ -1231,6 +1288,10 @@ settingsProvider.addEventListener("change", renderSettingsFields);
 document.querySelectorAll(".suggestion").forEach((button) => {
   button.addEventListener("click", () => {
     promptInput.value = button.dataset.prompt;
+    if (button.dataset.mode) {
+      modeSelect.value = button.dataset.mode;
+      modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     promptInput.focus();
     promptInput.style.height = "auto";
     promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;

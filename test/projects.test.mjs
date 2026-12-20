@@ -45,6 +45,9 @@ test("projects validate and persist context, conversation links, and key-free ex
   let capturedGeminiRequest;
   let capturedOpenAIRequest;
   let capturedOpenAIAuthorization;
+  let gemini503Once = true;
+  let malformedOutputAttempts = 0;
+  let incompleteOutputAttempts = 0;
 
   const mockOllama = createServer(async (request, response) => {
     let body = "";
@@ -73,15 +76,40 @@ test("projects validate and persist context, conversation links, and key-free ex
     }
     if (request.url === "/v1beta/interactions") {
       capturedGeminiRequest = JSON.parse(body);
+      if (capturedGeminiRequest.input?.includes("simulate connection drop")) {
+        response.destroy();
+        return;
+      }
+      if (gemini503Once) {
+        gemini503Once = false;
+        response.writeHead(503, {
+          "Content-Type": "application/json",
+          "Retry-After": "0",
+        });
+        response.end(JSON.stringify({ error: { message: "Temporary overload" } }));
+        return;
+      }
+      if (capturedGeminiRequest.model === "gemini-omni-1.2-flash") {
+        response.writeHead(429, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: {
+              message:
+                "Rate limit exceeded (limit: 0 requests per day on Free Tier).",
+            },
+          }),
+        );
+        return;
+      }
       const answer = capturedGeminiRequest.system_instruction?.includes("builder. Create")
-        ? JSON.stringify({
+        ? `Generated files:\n\`\`\`json\n${JSON.stringify({
             files: [
               { path: "index.html", content: "<!doctype html><title>Generated</title>" },
               { path: "styles.css", content: "body { color: #222; }" },
               { path: "app.js", content: "console.log('ready');" },
               { path: "README.md", content: "Open index.html to get started." },
             ],
-          })
+          })}\n\`\`\``
         : "Mock Gemini response";
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(
@@ -99,8 +127,38 @@ test("projects validate and persist context, conversation links, and key-free ex
     capturedOllamaRequest = JSON.parse(body);
     const system = capturedOllamaRequest.messages?.[0]?.content || "";
     const prompt = capturedOllamaRequest.messages?.[1]?.content || "";
+    const correctionAttempt = system.includes("one correction attempt");
+    const isMalformedCase = prompt.includes("malformed response");
+    const isIncompleteCase = prompt.includes("single html file");
     const answer = system.includes("builder. Create")
-      ? JSON.stringify({
+      ? isMalformedCase && !correctionAttempt
+        ? "I will create the project files now."
+        : isMalformedCase
+          ? [
+              "<<<FILE:index.html>>>",
+              "<!doctype html><title>Generated</title>",
+              "<<<END FILE>>>",
+              "<<<FILE:styles.css>>>",
+              "body { color: #222; }",
+              "<<<END FILE>>>",
+              "<<<FILE:app.js>>>",
+              "console.log('ready');",
+              "<<<END FILE>>>",
+              "<<<FILE:README.md>>>",
+              "Open index.html to get started.",
+              "<<<END FILE>>>",
+            ].join("\n")
+          : isIncompleteCase
+            ? JSON.stringify({
+                files: [
+                  {
+                    path: "index.html",
+                    content:
+                      "<!doctype html><html><head><title>Generated Cafe</title><style>body { color: crimson; }</style></head><body><h1>Cafe</h1><script>window.siteReady = true;</script></body></html>",
+                  },
+                ],
+              })
+            : JSON.stringify({
           files: prompt.includes("unsafe path")
             ? [{ path: "../outside.js", content: "unsafe" }]
             : [
@@ -120,6 +178,8 @@ test("projects validate and persist context, conversation links, and key-free ex
               ],
         })
       : "Mock response";
+    if (isMalformedCase) malformedOutputAttempts += 1;
+    if (isIncompleteCase) incompleteOutputAttempts += 1;
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ message: { content: answer } }));
   });
@@ -277,8 +337,23 @@ test("projects validate and persist context, conversation links, and key-free ex
   });
   assert.equal(geminiChatResponse.status, 200);
   assert.equal((await geminiChatResponse.json()).answer, "Mock Gemini response");
+  assert.equal(gemini503Once, false);
   assert.equal(capturedGeminiRequest.generation_config.max_output_tokens, 1600);
   assert.equal("max_output_tokens" in capturedGeminiRequest, false);
+
+  const connectionFailureResponse = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      provider: "gemini",
+      messages: [{ role: "user", content: "simulate connection drop" }],
+    }),
+  });
+  assert.equal(connectionFailureResponse.status, 502);
+  assert.match(
+    (await connectionFailureResponse.json()).error,
+    /^Could not connect to Gemini(?: \([A-Z0-9_]+\))?\./,
+  );
 
   const geminiBuildResponse = await fetch(`${baseUrl}/api/build`, {
     method: "POST",
@@ -361,6 +436,20 @@ test("projects validate and persist context, conversation links, and key-free ex
     mockVideoBytes.toString("base64"),
   );
 
+  const unavailableVideoResponse = await fetch(`${baseUrl}/api/media`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "video",
+      prompt: "Create a short cartoon video.",
+    }),
+  });
+  assert.equal(unavailableVideoResponse.status, 502);
+  assert.match(
+    (await unavailableVideoResponse.json()).error,
+    /0 requests per day.*Enable a paid tier/s,
+  );
+
   const chatResponse = await fetch(`${baseUrl}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -418,12 +507,13 @@ test("projects validate and persist context, conversation links, and key-free ex
     "index.html",
   );
   const localContentStart = 30 + localNameLength + localExtraLength;
-  assert.equal(
-    archive
-      .subarray(localContentStart, localContentStart + localContentLength)
-      .toString(),
-    "<!doctype html><title>Generated</title>",
-  );
+  const generatedHtml = archive
+    .subarray(localContentStart, localContentStart + localContentLength)
+    .toString();
+  assert.match(generatedHtml, /^<!doctype html>/i);
+  assert.match(generatedHtml, /href="styles\.css"/);
+  assert.match(generatedHtml, /<title>Generated<\/title>/);
+  assert.match(generatedHtml, /src="app\.js"/);
   const endRecordOffset = archive.length - 22;
   assert.equal(archive.readUInt32LE(endRecordOffset), 0x06054b50);
   const centralDirectoryOffset = archive.readUInt32LE(endRecordOffset + 16);
@@ -442,6 +532,45 @@ test("projects validate and persist context, conversation links, and key-free ex
   const appBuild = await appBuildResponse.json();
   assert.ok(appBuild.files.includes("manifest.webmanifest"));
   assert.ok(appBuild.files.includes("sw.js"));
+
+  const correctedBuildResponse = await fetch(`${baseUrl}/api/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "website",
+      provider: "ollama",
+      prompt: "Return a malformed response.",
+    }),
+  });
+  assert.equal(correctedBuildResponse.status, 200);
+  assert.equal(malformedOutputAttempts, 2);
+  assert.match(capturedOllamaRequest.messages[0].content, /one correction attempt/);
+
+  const scaffoldedBuildResponse = await fetch(`${baseUrl}/api/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "website",
+      provider: "ollama",
+      prompt: "Return a single html file.",
+    }),
+  });
+  assert.equal(scaffoldedBuildResponse.status, 200);
+  assert.equal(incompleteOutputAttempts, 1);
+  const scaffoldedBuild = await scaffoldedBuildResponse.json();
+  assert.deepEqual(scaffoldedBuild.files, [
+    "index.html",
+    "styles.css",
+    "app.js",
+    "README.md",
+  ]);
+  const scaffoldedArchive = Buffer.from(
+    await (
+      await fetch(`${baseUrl}${scaffoldedBuild.url}`)
+    ).arrayBuffer(),
+  );
+  assert.ok(scaffoldedArchive.includes(Buffer.from("body { color: crimson; }")));
+  assert.ok(scaffoldedArchive.includes(Buffer.from("window.siteReady = true;")));
 
   const unsafeBuild = await fetch(`${baseUrl}/api/build`, {
     method: "POST",

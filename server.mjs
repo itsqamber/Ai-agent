@@ -655,6 +655,35 @@ async function fetchJsonWithTimeout(url, options, timeoutMs = 90_000) {
   }
 }
 
+function providerConnectionError(providerName, advice, error) {
+  const code = error?.cause?.code;
+  const detail =
+    typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? ` (${code})` : "";
+  return `Could not connect to ${providerName}${detail}. ${advice}`;
+}
+
+async function fetchJsonWithRetries(url, options, timeoutMs = 90_000) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await fetchJsonWithTimeout(url, options, timeoutMs);
+    if (result.response.status !== 503 || attempt === 2) return result;
+
+    const retryAfter = result.response.headers.get("retry-after");
+    const retryAfterSeconds = Number(retryAfter);
+    const retryAfterDate = Date.parse(retryAfter);
+    const retryAfterMs = retryAfter
+      ? Number.isFinite(retryAfterSeconds)
+        ? Math.max(0, retryAfterSeconds * 1000)
+        : Number.isFinite(retryAfterDate)
+          ? Math.max(0, retryAfterDate - Date.now())
+          : 300 * 2 ** attempt
+      : 300 * 2 ** attempt;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(retryAfterMs, 2000)),
+    );
+  }
+  throw new Error("Gemini request retries were exhausted.");
+}
+
 function interactionInput(messages) {
   return messages
     .map(
@@ -683,7 +712,7 @@ async function callGemini(system, messages, tools = [], maxOutputTokens = 1600) 
   let response;
   let result;
   try {
-    ({ response, result } = await fetchJsonWithTimeout(
+    ({ response, result } = await fetchJsonWithRetries(
       geminiApiUrl("/v1beta/interactions"),
       {
         method: "POST",
@@ -699,7 +728,11 @@ async function callGemini(system, messages, tools = [], maxOutputTokens = 1600) 
     const message =
       error.status
         ? error.message
-        : "Could not connect to Gemini. Check the server's network connection.";
+        : providerConnectionError(
+            "Gemini",
+            "Check the server's internet connection, DNS, or firewall.",
+            error,
+          );
     throw Object.assign(new Error(message), { status: error.status || 502 });
   }
   if (!response.ok) {
@@ -830,7 +863,11 @@ async function callProvider(
     const message =
       error.status
         ? error.message
-        : `Could not connect to ${provider.name}. Check the internet connection and confirm the app is open at http://127.0.0.1:3000.`;
+        : providerConnectionError(
+            provider.name,
+            "Check that the provider service is reachable and the app is open at http://127.0.0.1:3000.",
+            error,
+          );
     throw Object.assign(new Error(message), { status: error.status || 502 });
   }
   if (!response.ok) {
@@ -1005,7 +1042,7 @@ async function generateMedia(body) {
   let response;
   let result;
   try {
-    ({ response, result } = await fetchJsonWithTimeout(
+    ({ response, result } = await fetchJsonWithRetries(
       geminiApiUrl("/v1beta/interactions"),
       {
         method: "POST",
@@ -1022,7 +1059,11 @@ async function generateMedia(body) {
     const message =
       error.status
         ? error.message
-        : "Could not connect to Gemini. Check the server's network connection.";
+        : providerConnectionError(
+            "Gemini",
+            "Check the server's internet connection, DNS, or firewall.",
+            error,
+          );
     throw Object.assign(new Error(message), { status: error.status || 502 });
   }
 
@@ -1031,6 +1072,15 @@ async function generateMedia(body) {
       result.error?.message ||
       result.message ||
       `Gemini returned HTTP ${response.status}.`;
+    if (response.status === 429) {
+      const freeTierUnavailable =
+        /limit:\s*0 requests per day on free tier/i.test(detail);
+      const mediaName = type === "video" ? "Video" : "Image";
+      const message = freeTierUnavailable
+        ? `${mediaName} generation is unavailable on your current Google AI Studio free tier: ${model} has a limit of 0 requests per day. Enable a paid tier or select a model with available quota.`
+        : `Gemini ${type} generation quota or rate limit reached. Check your Google AI Studio quota/billing and try again later.`;
+      throw Object.assign(new Error(message), { status: 502 });
+    }
     throw Object.assign(new Error(detail), { status: 502 });
   }
 
@@ -1104,8 +1154,7 @@ function normalizeGeneratedFiles(value, type) {
       { status: 502 },
     );
   }
-  let totalCharacters = 0;
-  const files = value.map((file) => {
+  let files = value.map((file) => {
     if (
       !file ||
       typeof file.path !== "string" ||
@@ -1139,15 +1188,33 @@ function normalizeGeneratedFiles(value, type) {
         { status: 502 },
       );
     }
-    totalCharacters += file.content.length;
-    if (totalCharacters > 200_000) {
+    return { path, content: file.content };
+  });
+  files = completeGeneratedScaffold(files, type);
+  if (files.length > 12) {
+    throw Object.assign(
+      new Error("The generated project must contain no more than 12 files."),
+      { status: 502 },
+    );
+  }
+  for (const file of files) {
+    if (file.content.length > 50_000 || file.content.includes("\0")) {
       throw Object.assign(
-        new Error("The generated project exceeds the 200,000-character limit."),
+        new Error(`${file.path} is too large or contains invalid text.`),
         { status: 502 },
       );
     }
-    return { path, content: file.content };
-  });
+  }
+  const totalCharacters = files.reduce(
+    (total, file) => total + file.content.length,
+    0,
+  );
+  if (totalCharacters > 200_000) {
+    throw Object.assign(
+      new Error("The generated project exceeds the 200,000-character limit."),
+      { status: 502 },
+    );
+  }
   if (new Set(files.map((file) => file.path.toLowerCase())).size !== files.length) {
     throw Object.assign(new Error("The AI returned duplicate project paths."), {
       status: 502,
@@ -1171,6 +1238,227 @@ function normalizeGeneratedFiles(value, type) {
     );
   }
   return files;
+}
+
+function completeGeneratedScaffold(files, type) {
+  const hasFile = (path) =>
+    files.some((file) => file.path.toLowerCase() === path.toLowerCase());
+  const indexFile = files.find(
+    (file) => file.path.toLowerCase() === "index.html",
+  );
+  if (!indexFile) return files;
+
+  const addToHead = (element) => {
+    if (/<\/head\s*>/i.test(indexFile.content)) {
+      indexFile.content = indexFile.content.replace(
+        /<\/head\s*>/i,
+        `${element}\n</head>`,
+      );
+    } else if (/<head\b[^>]*>/i.test(indexFile.content)) {
+      indexFile.content = indexFile.content.replace(
+        /<head\b[^>]*>/i,
+        `$&\n${element}`,
+      );
+    } else if (/<html\b[^>]*>/i.test(indexFile.content)) {
+      indexFile.content = indexFile.content.replace(
+        /<html\b[^>]*>/i,
+        `$&\n<head>${element}</head>`,
+      );
+    } else if (/<!doctype\s+html[^>]*>/i.test(indexFile.content)) {
+      indexFile.content = indexFile.content.replace(
+        /<!doctype\s+html[^>]*>/i,
+        `$&\n${element}`,
+      );
+    } else {
+      indexFile.content = `${element}\n${indexFile.content}`;
+    }
+  };
+  const addBeforeBodyEnd = (element) => {
+    if (/<\/body\s*>/i.test(indexFile.content)) {
+      indexFile.content = indexFile.content.replace(
+        /<\/body\s*>/i,
+        `${element}\n</body>`,
+      );
+    } else {
+      indexFile.content += `\n${element}`;
+    }
+  };
+  const title =
+    indexFile.content
+      .match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1]
+      ?.replace(/<[^>]*>/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 100) || "Generated website";
+
+  if (!hasFile("styles.css")) {
+    const embeddedStyles = [];
+    indexFile.content = indexFile.content.replace(
+      /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi,
+      (_block, styles) => {
+        embeddedStyles.push(styles);
+        return "";
+      },
+    );
+    files.push({
+      path: "styles.css",
+      content:
+        embeddedStyles.join("\n\n") ||
+        `:root { font-family: system-ui, sans-serif; color: #202820; background: #fff; }\n* { box-sizing: border-box; }\nbody { margin: 0; line-height: 1.6; }\nimg { max-width: 100%; height: auto; }\nbutton, input, select, textarea { font: inherit; }\nheader, main, footer { width: min(1120px, calc(100% - 32px)); margin-inline: auto; }`,
+    });
+  }
+  if (!/href=["'](?:\.\/)?styles\.css["']/i.test(indexFile.content)) {
+    addToHead('<link rel="stylesheet" href="styles.css">');
+  }
+
+  if (!hasFile("app.js")) {
+    const inlineScripts = [];
+    indexFile.content = indexFile.content.replace(
+      /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi,
+      (block, attributes, script) => {
+        if (
+          /\bsrc\s*=/i.test(attributes) ||
+          /\btype\s*=\s*["'](?:application\/(?:ld\+)?json|importmap|module)["']/i.test(
+            attributes,
+          )
+        ) {
+          return block;
+        }
+        inlineScripts.push(script);
+        return "";
+      },
+    );
+    files.push({ path: "app.js", content: inlineScripts.join("\n\n") });
+  }
+  if (!/<script\b[^>]*src=["'](?:\.\/)?app\.js["']/i.test(indexFile.content)) {
+    addBeforeBodyEnd('<script src="app.js" defer></script>');
+  }
+  if (!hasFile("README.md")) {
+    files.push({
+      path: "README.md",
+      content: `# ${title}\n\nResponsive website source generated by Zehn AI.\n\nOpen \`index.html\` in a browser to view the site.`,
+    });
+  }
+
+  if (type === "app") {
+    if (!/rel=["']manifest["']/i.test(indexFile.content)) {
+      addToHead('<link rel="manifest" href="manifest.webmanifest">');
+    }
+    if (!hasFile("manifest.webmanifest")) {
+      files.push({
+        path: "manifest.webmanifest",
+        content: JSON.stringify(
+          {
+            name: title,
+            short_name: title.slice(0, 12),
+            start_url: "./",
+            scope: "./",
+            display: "standalone",
+            background_color: "#ffffff",
+            theme_color: "#176b4d",
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    const workerPath = hasFile("sw.js")
+      ? "sw.js"
+      : hasFile("service-worker.js")
+        ? "service-worker.js"
+        : "sw.js";
+    if (!hasFile(workerPath)) {
+      files.push({
+        path: workerPath,
+        content: `const CACHE_NAME = "zehn-generated-app-v1";
+const APP_SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest"];
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()));
+});
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET" || new URL(event.request.url).origin !== self.location.origin) return;
+  event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request)));
+});`,
+      });
+    }
+    const appScript = files.find(
+      (file) => file.path.toLowerCase() === "app.js",
+    );
+    if (!/serviceWorker\.register/.test(appScript.content)) {
+      appScript.content += `\nif ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("./${workerPath}"));
+}`;
+    }
+  }
+  return files;
+}
+
+function parseGeneratedProjectFiles(answer, type) {
+  const fileBlocks = [];
+  const blockPattern =
+    /^<<<FILE:([^\r\n]+)>>>[ \t]*\r?\n([\s\S]*?)^<<<END FILE>>>[ \t]*$/gm;
+  for (const match of answer.matchAll(blockPattern)) {
+    fileBlocks.push({
+      path: match[1].trim(),
+      content: match[2].replace(/\r?\n$/, ""),
+    });
+  }
+  if (fileBlocks.length) return normalizeGeneratedFiles(fileBlocks, type);
+
+  const json = answer
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
+  let parsed;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    let depth = 0;
+    let start = -1;
+    let inString = false;
+    let escaped = false;
+    for (let index = 0; index < answer.length; index += 1) {
+      const character = answer[index];
+      if (depth === 0) {
+        if (character === "{") {
+          start = index;
+          depth = 1;
+        }
+        continue;
+      }
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+      } else if (character === '"') {
+        inString = true;
+      } else if (character === "{") {
+        depth += 1;
+      } else if (character === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            const candidate = JSON.parse(answer.slice(start, index + 1));
+            if (Array.isArray(candidate.files)) {
+              parsed = candidate;
+              break;
+            }
+            if (!parsed) parsed = candidate;
+          } catch {
+            // Continue scanning for a valid JSON object.
+          }
+        }
+      }
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw Object.assign(
+      new Error("The AI did not return valid project files in the required format."),
+      { status: 502 },
+    );
+  }
+  return normalizeGeneratedFiles(parsed.files, type);
 }
 
 function crc32(buffer) {
@@ -1277,27 +1565,40 @@ async function buildProject(body) {
       status: 404,
     });
   }
-  const system = `You are Zehn AI's ${type === "website" ? "website" : "web app"} builder. Create a complete, polished, responsive ${type === "website" ? "static website" : "installable progressive web app (PWA)"} from the user's requirements and supplied project references. Return ONLY valid JSON in this exact shape: {"files":[{"path":"index.html","content":"..."}]}. Use plain HTML, CSS and JavaScript with no external packages, CDN dependencies, shell scripts, secrets, or executable binaries. Use relative paths and include all assets as text files. Include index.html, styles.css, app.js, and README.md with concise setup/use instructions. A web app should also include manifest.webmanifest and a service worker with a working offline shell; explain in README that service workers require localhost or HTTPS. Keep output concise, accessible, and under 12 files total. This app only packages source code; it does not execute, preview, or deploy it. Do not claim production deployment or backend functionality unless you implement it in the returned files.${projectInstructions(project)}`;
-  const answer = await callProvider(
-    body.provider,
-    system,
-    [{ role: "user", content: body.prompt.trim() }],
-    6000,
-  );
-  let parsed;
-  try {
-    const json = answer
-      .trim()
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/, "");
-    parsed = JSON.parse(json);
-  } catch {
-    throw Object.assign(
-      new Error("The AI did not return valid project files. Try a shorter description."),
-      { status: 502 },
+  const outputFormat =
+    "Return only file blocks in this exact format, with no prose or markdown fences: <<<FILE:index.html>>> followed by the complete file contents on the next line, then <<<END FILE>>>. Repeat for each file. Do not wrap file contents in JSON.";
+  const visualDirection =
+    /\b(restaurant|bistro|cafe|café|food|diner)\b/i.test(body.prompt)
+      ? "For this restaurant, use an editorial hospitality direction: warm paper, ink, and restrained olive or brick accents; a high-contrast serif display face with a clean sans-serif for utility text; generous but deliberate whitespace; real food photography; and menu rows instead of repeated cards. Make the layout feel specific to this restaurant, not like a generic AI template. Avoid giant gradient heroes, emoji, filler slogans, fake awards or reviews, invented chef names, made-up contact details, and placeholder map simulations. Clearly mark sample prices, hours, and locations for replacement."
+      : "Give this project a distinct visual identity that fits its subject. Pair typography intentionally, vary section layouts, and use specific, natural copy. Avoid generic AI-template layouts, repeated equal-card grids, filler slogans, emoji, fake testimonials, and invented business details. Mark unknown facts as sample information for replacement.";
+  const system = `You are Zehn AI's ${type === "website" ? "website" : "web app"} builder. Create a polished, responsive ${type === "website" ? "static website" : "installable progressive web app (PWA)"} from the user's requirements and supplied project references. ${visualDirection} ${outputFormat} Use plain HTML, CSS and JavaScript with no external packages, CDN dependencies, shell scripts, secrets, or executable binaries. Use relative paths and include all assets as text files. Include index.html, styles.css, app.js, and README.md with concise setup/use instructions. A web app should also include manifest.webmanifest and a service worker with a working offline shell; explain in README that service workers require localhost or HTTPS. Keep the four required files concise, accessible, and complete. This app only packages source code; it does not execute, preview, or deploy it. Do not claim production deployment or backend functionality unless you implement it in the returned files.${projectInstructions(project)}`;
+  let files;
+  let validationError;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retryInstructions = validationError
+      ? `\n\nYour previous response failed project validation: ${validationError.message}. This is your one correction attempt. Return all required project files using the exact file-block format above, with no prose or markdown fences.`
+      : "";
+    const answer = await callProvider(
+      body.provider,
+      `${system}${retryInstructions}`,
+      [{ role: "user", content: body.prompt.trim() }],
+      6000,
     );
+    try {
+      files = parseGeneratedProjectFiles(answer, type);
+      break;
+    } catch (error) {
+      if (attempt === 1) {
+        throw Object.assign(
+          new Error(
+            `The AI could not produce valid project files after one correction attempt: ${error.message}`,
+          ),
+          { status: 502 },
+        );
+      }
+      validationError = error;
+    }
   }
-  const files = normalizeGeneratedFiles(parsed.files, type);
   const archive = createZipArchive(files);
   const filename = `zehn-ai-${type}-${randomUUID()}.zip`;
   await mkdir(generatedRoot, { recursive: true });
@@ -1457,7 +1758,7 @@ async function analyzeVideo(body) {
   let response;
   let result;
   try {
-    ({ response, result } = await fetchJsonWithTimeout(
+    ({ response, result } = await fetchJsonWithRetries(
       geminiApiUrl("/v1beta/interactions"),
       {
         method: "POST",
@@ -1473,7 +1774,11 @@ async function analyzeVideo(body) {
   } catch (error) {
     const message = error.status
       ? error.message
-      : "Could not connect to Gemini. Check the server's network connection.";
+      : providerConnectionError(
+          "Gemini",
+          "Check the server's internet connection, DNS, or firewall.",
+          error,
+        );
     throw Object.assign(new Error(message), { status: error.status || 502 });
   }
   if (!response.ok) {
